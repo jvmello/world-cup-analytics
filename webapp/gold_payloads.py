@@ -131,3 +131,126 @@ class GoldPayloadRepository:
             return None
         payload = row.get("payload")
         return payload if isinstance(payload, str) else None
+
+    def resolve_match_ref(self, year: int, ref: str) -> str | None:
+        """Resolve a matches/{ref} path param into the raw TheStatsAPI id
+        used as gold.api_payloads.entity_id. `ref` may be a match_key
+        ('2026-7'), an internal numeric id, or (during the transition) the
+        raw id itself — tried in that order. Returns None if `ref` doesn't
+        resolve to anything in core.* (caller should fall back to treating
+        `ref` as already a raw id)."""
+        pool = self._connection_pool()
+        if pool is None:
+            return None
+        conn = None
+        try:
+            conn = pool.getconn()
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT e.external_id
+                    FROM core.matches m
+                    JOIN core.external_ids e
+                        ON e.entity_type = 'match' AND e.internal_id = m.id AND e.source = 'thestatsapi'
+                    WHERE m.match_key = %s AND m.edition_year = %s
+                    """,
+                    (ref, year),
+                )
+                row = cur.fetchone()
+                if row:
+                    return row[0]
+                if ref.isdigit():
+                    cur.execute(
+                        """
+                        SELECT external_id FROM core.external_ids
+                        WHERE entity_type = 'match' AND source = 'thestatsapi' AND internal_id = %s
+                        """,
+                        (int(ref),),
+                    )
+                    row = cur.fetchone()
+                    if row:
+                        return row[0]
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            return None
+        finally:
+            if conn is not None:
+                pool.putconn(conn)
+        return None
+
+    def resolve_internal_ref(self, entity_type: str, ref: str) -> str | None:
+        """Resolve a teams/{ref} or players/{ref} path param: `ref` as an
+        internal numeric id -> raw TheStatsAPI id. Returns None if `ref`
+        isn't a known internal id (caller falls back to treating it as raw)."""
+        if not ref.isdigit():
+            return None
+        pool = self._connection_pool()
+        if pool is None:
+            return None
+        conn = None
+        try:
+            conn = pool.getconn()
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT external_id FROM core.external_ids
+                    WHERE entity_type = %s AND source = 'thestatsapi' AND internal_id = %s
+                    """,
+                    (entity_type, int(ref)),
+                )
+                row = cur.fetchone()
+                return row[0] if row else None
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            return None
+        finally:
+            if conn is not None:
+                pool.putconn(conn)
+
+    def identity_for(self, entity_type: str, raw_id: str) -> dict[str, Any] | None:
+        """internal_id (+ match_key for matches) for a raw TheStatsAPI id —
+        used to enrich single-entity detail responses at read time. Returns
+        None if unresolved (e.g. gold hasn't been rebuilt since 018 shipped)."""
+        pool = self._connection_pool()
+        if pool is None:
+            return None
+        conn = None
+        try:
+            conn = pool.getconn()
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT internal_id FROM core.external_ids
+                    WHERE entity_type = %s AND source = 'thestatsapi' AND external_id = %s
+                    """,
+                    (entity_type, raw_id),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                internal_id = row[0]
+                result: dict[str, Any] = {"internal_id": internal_id}
+                if entity_type == "match":
+                    cur.execute("SELECT match_key FROM core.matches WHERE id = %s", (internal_id,))
+                    match_row = cur.fetchone()
+                    if match_row and match_row[0]:
+                        result["match_key"] = match_row[0]
+                return result
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            return None
+        finally:
+            if conn is not None:
+                pool.putconn(conn)

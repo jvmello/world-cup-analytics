@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import identity
 from .config import WORLD_CUP_2026_EDITION, database_url_from_env
 from webapp.kit_colors import kits_for
 from webapp.thestatsapi_service import TheStatsApiBronzeService, json_safe, number
@@ -210,18 +211,21 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "away_team_id", "away_team_name", "home_score", "away_score",
         "penalty_home_score", "penalty_away_score", "winner_name", "decided_by",
         "home_xg", "away_xg", "home_shots", "away_shots", "detail",
+        "match_internal_id", "match_key", "home_team_internal_id", "away_team_internal_id",
     ),
     "match_players": (
         "edition_year", "match_id", "player_id", "team_id", "team_name",
         "player_name", "position", "resolved_position", "benchmark_position",
         "scope", "minutes_played", "goals", "assists", "xg", "xa", "shots",
         "rating", "impact_score", "stats",
+        "match_internal_id", "team_internal_id", "player_internal_id",
     ),
     "match_shots": (
         "edition_year", "match_id", "shot_id", "team_id", "team_name",
         "player_id", "player_name", "minute", "x", "y", "xg", "body_part",
         "shot_type", "shot_outcome", "is_goal", "is_on_target", "is_penalty",
         "payload",
+        "match_internal_id", "team_internal_id", "player_internal_id",
     ),
     "players_agg": (
         "edition_year", "scope", "player_id", "player_name", "team_id",
@@ -229,16 +233,19 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "games", "minutes_played", "goals", "assists", "xg", "xa", "shots",
         "rating", "impact_score", "radar", "radar_dimensions", "benchmarks",
         "stats",
+        "player_internal_id", "team_internal_id",
     ),
     "teams_agg": (
         "edition_year", "team_id", "team_name", "group_name", "played", "wins",
         "draws", "losses", "points", "goals_for", "goals_against",
         "goal_difference", "xg", "xga", "xg_difference", "shots", "stats",
+        "team_internal_id",
     ),
     "standings": (
         "edition_year", "group_name", "position", "team_id", "team_name",
         "played", "wins", "draws", "losses", "points", "goals_for",
         "goals_against", "goal_difference", "classification_status", "row",
+        "team_internal_id",
     ),
     "edition_summary": (
         "edition_year", "matches", "finished", "teams", "players", "goals",
@@ -382,6 +389,13 @@ class GoldServingRepository:
                         # api_payloads generator runs, keeping the peak footprint to one
                         # phase at a time on small hosts.
                         build.rows_for(table).clear()
+                report = identity.resolve_identity(cur, build.year)
+                print(
+                    f"TheStatsAPI identity resolved for {build.year}: "
+                    f"teams={report['teams_resolved']}, players={report['players_resolved']}, "
+                    f"matches={report['matches_resolved']}, "
+                    f"without_match_key={report['matches_without_match_key']}"
+                )
                 for table in GOLD_TABLES:
                     staging = f"_staging_{table}"
                     cur.execute(f"DELETE FROM gold.{table} WHERE edition_year = %s", (build.year,))

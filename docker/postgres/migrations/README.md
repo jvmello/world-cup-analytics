@@ -11,3 +11,7 @@ docker compose exec -T worldcup-db \
 ```
 
 Mudanças só de payload (JSONB) não são DDL: basta `thestatsapi.serving`.
+
+Quando a migração não for trivialmente reversível (novo schema, novas
+colunas), acompanhar com `NNN_descricao_rollback.sql` (mesmo nome + sufixo).
+Rodar rollbacks na ordem inversa dos números (o mais alto primeiro).

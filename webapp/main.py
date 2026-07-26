@@ -172,6 +172,35 @@ def create_app(
             return None
         return Response(content=payload, media_type="application/json")
 
+    def entity_gold_response(
+        year: int,
+        endpoint: str,
+        entity_type: str,
+        raw_id: str,
+        *,
+        scope: str | None = None,
+    ) -> Response | None:
+        # Single-entity detail payloads only (team/player/match) — collection
+        # endpoints stay untouched to avoid reintroducing per-row work on the
+        # request path. See specs/018-internal-ids/.
+        payload = service.raw_gold_payload(year, endpoint, entity_id=raw_id, scope=scope)
+        if payload is None:
+            return None
+        identity = service.gold_payloads.identity_for(entity_type, raw_id)
+        if not identity:
+            return Response(content=payload, media_type="application/json")
+        import json
+
+        try:
+            parsed = json.loads(payload)
+        except json.JSONDecodeError:
+            return Response(content=payload, media_type="application/json")
+        if isinstance(parsed, dict):
+            parsed["internal_id"] = identity.get("internal_id")
+            if identity.get("match_key"):
+                parsed["match_key"] = identity["match_key"]
+        return Response(content=json.dumps(parsed), media_type="application/json")
+
     def edition_route(
         handler: Callable[[int], dict[str, Any]],
         *,
@@ -195,10 +224,11 @@ def create_app(
     def team_detail(year: int, team_id: str) -> Any:
         require_year(year)
         require_safe_id(team_id)
-        raw = raw_gold_response(year, "team_detail", entity_id=team_id)
+        raw_team_id = service.gold_payloads.resolve_internal_ref("team", team_id) or team_id
+        raw = entity_gold_response(year, "team_detail", "team", raw_team_id)
         if raw is not None:
             return raw
-        return service.team_detail(year, team_id)
+        return service.team_detail(year, raw_team_id)
 
     def player_detail(
         year: int,
@@ -209,24 +239,27 @@ def create_app(
         require_year(year)
         require_safe_id(player_id)
         require_safe_id(match_id)
+        raw_player_id = service.gold_payloads.resolve_internal_ref("player", player_id) or player_id
         payload_scope = f"match:{match_id}" if scope == "match" and match_id else scope
-        raw = raw_gold_response(
+        raw = entity_gold_response(
             year,
             "player_detail",
-            entity_id=player_id,
+            "player",
+            raw_player_id,
             scope=payload_scope,
         )
         if raw is not None:
             return raw
-        return service.player_detail(year, player_id, scope=scope, match_id=match_id)
+        return service.player_detail(year, raw_player_id, scope=scope, match_id=match_id)
 
     def match_detail(year: int, match_id: str) -> Any:
         require_year(year)
         require_safe_id(match_id)
-        raw = raw_gold_response(year, "match_detail", entity_id=match_id)
+        raw_match_id = service.gold_payloads.resolve_match_ref(year, match_id) or match_id
+        raw = entity_gold_response(year, "match_detail", "match", raw_match_id)
         if raw is not None:
             return raw
-        return service.match_detail(year, match_id)
+        return service.match_detail(year, raw_match_id)
 
     app.get("/api/editions/{year}/teams/{team_id}")(team_detail)
     app.get("/api/editions/{year}/players/{player_id}")(player_detail)
