@@ -49,6 +49,12 @@
     competitionData: null,
     quickView: null,
     statPopover: null,
+    // Populated as responses come in (see indexIdentity) so links/URLs can use
+    // match_key / internal ids instead of the raw provider id — same fields the
+    // backend already bakes into every payload (specs/018-internal-ids).
+    matchKeyByRawId: {},
+    teamInternalIdByRawId: {},
+    playerInternalIdByRawId: {},
   };
 
   const els = {
@@ -106,8 +112,29 @@
       throw new Error(detail || `A API respondeu com status ${response.status}.`);
     }
     const data = await response.json();
+    indexIdentity(data);
     return data;
   }
+
+  // Walks any response looking for the internal_id / match_key fields the backend
+  // bakes into every payload alongside the raw provider id, and remembers the
+  // mapping so links/URLs can be built from the internal id instead (see
+  // routePath/profileHref/compareHref below). Safe no-op for older cached
+  // payloads that don't have these fields yet.
+  function indexIdentity(data) {
+    if (Array.isArray(data)) { data.forEach(indexIdentity); return; }
+    if (!isObject(data)) return;
+    if (data.match_id != null && data.match_key) state.matchKeyByRawId[data.match_id] = data.match_key;
+    if (data.team_id != null && data.team_internal_id != null) state.teamInternalIdByRawId[data.team_id] = data.team_internal_id;
+    if (data.player_id != null && data.player_internal_id != null) state.playerInternalIdByRawId[data.player_id] = data.player_internal_id;
+    if (data.home_team_id != null && data.home_team_internal_id != null) state.teamInternalIdByRawId[data.home_team_id] = data.home_team_internal_id;
+    if (data.away_team_id != null && data.away_team_internal_id != null) state.teamInternalIdByRawId[data.away_team_id] = data.away_team_internal_id;
+    Object.values(data).forEach(indexIdentity);
+  }
+
+  function publicMatchId(id) { return id != null && state.matchKeyByRawId[id] ? state.matchKeyByRawId[id] : id; }
+  function publicTeamId(id) { return id != null && state.teamInternalIdByRawId[id] != null ? String(state.teamInternalIdByRawId[id]) : id; }
+  function publicPlayerId(id) { return id != null && state.playerInternalIdByRawId[id] != null ? String(state.playerInternalIdByRawId[id]) : id; }
 
   function parseRoute() {
     const legacy = location.hash.startsWith("#/")
@@ -168,8 +195,12 @@
     if (page === "history") return "/history";
     if (page === "about") return "/about";
     if (page === "overview") return `/${year || DEFAULT_YEAR}`;
+    const publicId = page === "matches" ? publicMatchId(id)
+      : page === "teams" ? publicTeamId(id)
+      : page === "players" ? publicPlayerId(id)
+      : id;
     const parts = [year || DEFAULT_YEAR, page || DEFAULT_PAGE];
-    if (id) parts.push(encodeURIComponent(id));
+    if (publicId) parts.push(encodeURIComponent(publicId));
     return `/${parts.join("/")}`;
   }
 
@@ -191,16 +222,23 @@
     navigate();
   }
 
+  function publicIdFor(kind, id) {
+    return kind === "team" ? publicTeamId(id) : kind === "player" ? publicPlayerId(id) : id;
+  }
+
   function profileHref(kind, id = null) {
     const params = new URLSearchParams({ type: kind });
-    if (id) params.set("id", id);
+    const publicId = publicIdFor(kind, id);
+    if (publicId) params.set("id", publicId);
     return `${routePath(state.year, "profile")}?${params}`;
   }
 
   function compareHref(kind, aId = null, bId = null) {
     const params = new URLSearchParams({ type: "compare", kind });
-    if (aId) params.set("a", aId);
-    if (bId) params.set("b", bId);
+    const publicA = publicIdFor(kind, aId);
+    const publicB = publicIdFor(kind, bId);
+    if (publicA) params.set("a", publicA);
+    if (publicB) params.set("b", publicB);
     return `${routePath(state.year, "profile")}?${params}`;
   }
 
@@ -6181,8 +6219,15 @@
     return [["general", "Geral"], ...(!isGoalkeeper && shots.length ? [["shots", "Finalizações"]] : []), ["match_log", "Jogo a jogo"]];
   }
 
+  function findByPublicId(list, internalKey, rawKey, id) {
+    if (id == null) return null;
+    return list.find(row => String(row[internalKey]) === String(id) || row[rawKey] === id) || null;
+  }
+
   function profilePlayerSelector(players, filters, initialId = null) {
-    let selectedId = initialId && players.some(player => player.player_id === initialId) ? initialId : null;
+    // initialId may be the internal id (fresh links, see profileHref) or the raw
+    // provider id (older bookmarks/shared links, or payloads without identity yet).
+    let selectedId = findByPublicId(players, "player_internal_id", "player_id", initialId)?.player_id || null;
     let selectedData = null, scopeValue = "all", activeTab = "general", token = 0;
     const stateFilters = { search: "", team: "all", positionGroup: "all", inferredPosition: "all" };
     const results = node("div", { class: "profile-selector-results" });
@@ -6243,7 +6288,7 @@
       selected.replaceChildren(flagNode(player), node("strong", { text: personName(player) }), node("span", { text: `${displayTeamName(player.team_name)} · ${resolvedPlayerPosition(player)}` }), swap);
       // Escolhido o jogador, o seletor recolhe e o perfil vira o protagonista.
       panel.classList.add("is-collapsed"); swap.hidden = false;
-      history.replaceState(null, "", `${routePath(state.year, "profile")}?type=player&id=${encodeURIComponent(selectedId)}`); drawResults(); drawContext(); load();
+      history.replaceState(null, "", profileHref("player", selectedId)); drawResults(); drawContext(); load();
     }
     function clearSelection() { token += 1; selectedId = null; selectedData = null; clear.disabled = true; context.disabled = true; panel.classList.remove("is-collapsed"); selected.textContent = "Escolha um jogador para iniciar a análise."; history.replaceState(null, "", `${routePath(state.year, "profile")}?type=player`); drawResults(); drawTabs(); drawDetail(); }
     search.oninput = event => { stateFilters.search = event.target.value; drawResults(); }; team.onchange = event => { stateFilters.team = event.target.value; drawResults(); }; positionGroup.onchange = event => { stateFilters.positionGroup = event.target.value; drawResults(); }; inferredPosition.onchange = event => { stateFilters.inferredPosition = event.target.value; drawResults(); }; context.onchange = event => { scopeValue = event.target.value; load(); };
@@ -6257,7 +6302,7 @@
   }
 
   function profileTeamSelector(teams, initialId = null) {
-    let selectedId = initialId && teams.some(team => team.team_id === initialId) ? initialId : null, selectedData = null, activeTab = "general", token = 0;
+    let selectedId = findByPublicId(teams, "team_internal_id", "team_id", initialId)?.team_id || null, selectedData = null, activeTab = "general", token = 0;
     const results = node("div", { class: "profile-selector-results team-results" });
     const detail = node("div", { class: "profile-analysis-host" });
     const search = node("input", { type: "search", placeholder: "Buscar seleção", autocomplete: "off" });
@@ -6287,7 +6332,7 @@
       selectedId = team.team_id; selectedData = null; activeTab = "general"; const current = ++token;
       selected.closest(".profile-selector-panel")?.classList.add("is-collapsed");
       selected.replaceChildren(flagNode(team), node("strong", { text: teamName(team) }), node("span", { text: team.group_name ? `Grupo ${team.group_name}` : "Copa 2026" }), swapTeam);
-      history.replaceState(null, "", `${routePath(state.year, "profile")}?type=team&id=${encodeURIComponent(selectedId)}`); drawResults(); drawTabs(); drawDetail();
+      history.replaceState(null, "", profileHref("team", selectedId)); drawResults(); drawTabs(); drawDetail();
       try { const payload = await getJSON(`/editions/${state.year}/teams/${encodeURIComponent(selectedId)}`); if (current === token) { selectedData = payload; drawTabs(); drawDetail(); } }
       catch (error) { if (error?.name !== "AbortError") detail.replaceChildren(emptyState("Perfil indisponível", "Não foi possível carregar esta seleção.")); }
     }
@@ -6677,10 +6722,7 @@
       pickers.b.search.placeholder = pickers.a.search.placeholder;
     }
     function syncUrl() {
-      const params = new URLSearchParams({ type: "compare", kind });
-      if (slots.a) params.set("a", entityId(slots.a));
-      if (slots.b) params.set("b", entityId(slots.b));
-      history.replaceState(null, "", `${routePath(state.year, "profile")}?${params}`);
+      history.replaceState(null, "", compareHref(kind, slots.a ? entityId(slots.a) : null, slots.b ? entityId(slots.b) : null));
     }
     function drawOutput() {
       if (!slots.a || !slots.b) {
@@ -6732,7 +6774,9 @@
     drawKindTabs(); drawTitles(); drawResults("a"); drawResults("b"); drawOutput();
     if (initial?.a || initial?.b) {
       const list = entityList();
-      const findRow = id => list.find(row => entityId(row) === id) || null;
+      const internalKey = kind === "team" ? "team_internal_id" : "player_internal_id";
+      const rawKey = kind === "team" ? "team_id" : "player_id";
+      const findRow = id => findByPublicId(list, internalKey, rawKey, id);
       slots.a = initial.a ? findRow(initial.a) : null;
       slots.b = initial.b && initial.b !== initial.a ? findRow(initial.b) : null;
       drawSelected("a"); drawSelected("b"); drawResults("a"); drawResults("b"); syncUrl();

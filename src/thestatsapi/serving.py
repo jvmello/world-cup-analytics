@@ -4,7 +4,7 @@ import argparse
 import gc
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from . import identity
 from .config import WORLD_CUP_2026_EDITION, database_url_from_env
@@ -322,6 +322,9 @@ def build_gold_substrate(
             teams=teams,
             players_agg=players_agg,
             substrate=substrate,
+            # --dry-run never touches Postgres, so there is no identity resolution —
+            # payloads come back without internal_id/match_key in this mode.
+            maps=identity.IdentityMaps(),
         ) if include_api_payloads else [],
         **substrate,
     )
@@ -342,7 +345,7 @@ def rebuild_gold_serving(
     )
     counts = GoldServingRepository(database_url).replace_year(
         build,
-        api_payload_rows=_api_payload_rows_from_bronze(service, year),
+        api_payload_rows_factory=lambda maps: _api_payload_rows_from_bronze(service, year, maps),
     )
     # replace_year frees the substrate lists as it stages them, so the reported counts
     # come from what was actually inserted.
@@ -365,7 +368,7 @@ class GoldServingRepository:
         self,
         build: GoldServingBuild,
         *,
-        api_payload_rows: Iterable[dict[str, Any]] | None = None,
+        api_payload_rows_factory: Callable[[identity.IdentityMaps], Iterable[dict[str, Any]]] | None = None,
     ) -> dict[str, int]:
         import psycopg2
         import psycopg2.extras
@@ -375,6 +378,20 @@ class GoldServingRepository:
             with conn.cursor() as cur:
                 for statement in SCHEMA_STATEMENTS:
                     cur.execute(statement)
+                # Resolve TheStatsAPI ids -> core.* internal ids from the in-memory
+                # substrate *before* anything is staged, so every gold row (including
+                # api_payloads JSON bodies, generated next) carries match_internal_id/
+                # team_internal_id/player_internal_id/match_key from the start.
+                maps, report = identity.resolve_identity_from_build(cur, build.year, build)
+                print(
+                    f"TheStatsAPI identity resolved for {build.year}: "
+                    f"teams={report['teams_resolved']}, players={report['players_resolved']}, "
+                    f"matches={report['matches_resolved']}, "
+                    f"without_match_key={report['matches_without_match_key']}"
+                )
+                api_payload_rows = (
+                    api_payload_rows_factory(maps) if api_payload_rows_factory is not None else None
+                )
                 for table in GOLD_TABLES:
                     staging = f"_staging_{table}"
                     cur.execute(f"DROP TABLE IF EXISTS gold.{staging}")
@@ -389,13 +406,6 @@ class GoldServingRepository:
                         # api_payloads generator runs, keeping the peak footprint to one
                         # phase at a time on small hosts.
                         build.rows_for(table).clear()
-                report = identity.resolve_identity(cur, build.year)
-                print(
-                    f"TheStatsAPI identity resolved for {build.year}: "
-                    f"teams={report['teams_resolved']}, players={report['players_resolved']}, "
-                    f"matches={report['matches_resolved']}, "
-                    f"without_match_key={report['matches_without_match_key']}"
-                )
                 for table in GOLD_TABLES:
                     staging = f"_staging_{table}"
                     cur.execute(f"DELETE FROM gold.{table} WHERE edition_year = %s", (build.year,))
@@ -730,6 +740,7 @@ def _api_payload_rows(
     teams: list[dict[str, Any]],
     players_agg: list[dict[str, Any]],
     substrate: dict[str, list[dict[str, Any]]],
+    maps: identity.IdentityMaps,
 ) -> list[dict[str, Any]]:
     return list(
         _iter_api_payload_rows(
@@ -739,6 +750,7 @@ def _api_payload_rows(
             teams=teams,
             players_agg=players_agg,
             substrate=substrate,
+            maps=maps,
         )
     )
 
@@ -746,6 +758,7 @@ def _api_payload_rows(
 def _api_payload_rows_from_bronze(
     service: TheStatsApiBronzeService,
     year: int,
+    maps: identity.IdentityMaps,
 ) -> Iterable[dict[str, Any]]:
     def add(
         endpoint: str,
@@ -759,7 +772,7 @@ def _api_payload_rows_from_bronze(
             "endpoint": endpoint,
             "entity_id": str(entity_id or ""),
             "scope": scope,
-            "payload": json_safe(payload),
+            "payload": json_safe(identity.enrich_payload(payload, maps)),
         }
 
     yield add("overview", service.overview(year))
@@ -788,6 +801,7 @@ def _api_payload_rows_from_bronze(
         teams=teams,
         players_agg=players_agg,
         substrate=substrate,
+        maps=maps,
         include_collection_payloads=False,
     )
 
@@ -800,6 +814,7 @@ def _iter_api_payload_rows(
     teams: list[dict[str, Any]],
     players_agg: list[dict[str, Any]],
     substrate: dict[str, list[dict[str, Any]]],
+    maps: identity.IdentityMaps,
     include_collection_payloads: bool = True,
 ) -> Iterable[dict[str, Any]]:
 
@@ -815,7 +830,7 @@ def _iter_api_payload_rows(
             "endpoint": endpoint,
             "entity_id": str(entity_id or ""),
             "scope": scope,
-            "payload": json_safe(payload),
+            "payload": json_safe(identity.enrich_payload(payload, maps)),
         }
 
     if include_collection_payloads:
