@@ -45,21 +45,27 @@ def resolve_identity_from_build(
     """
     _load_official_schedule(cur, schedule_csv)
 
-    team_map = _resolve_entities(
-        cur,
-        "team",
-        _collect_names(
-            build,
-            [
-                ("matches", "home_team_id", "home_team_name"),
-                ("matches", "away_team_id", "away_team_name"),
-                ("match_players", "team_id", "team_name"),
-                ("match_shots", "team_id", "team_name"),
-                ("teams_agg", "team_id", "team_name"),
-                ("standings", "team_id", "team_name"),
-            ],
-        ),
+    team_names = _collect_names(
+        build,
+        [
+            ("matches", "home_team_id", "home_team_name"),
+            ("matches", "away_team_id", "away_team_name"),
+            ("match_players", "team_id", "team_name"),
+            ("match_shots", "team_id", "team_name"),
+            ("teams_agg", "team_id", "team_name"),
+            ("standings", "team_id", "team_name"),
+        ],
     )
+    # A player's domestic club (club_team_id/club_name, e.g. "Real Madrid") is a
+    # different entity than the World Cup squads above, but it's still just a
+    # "team" as far as TheStatsAPI/core.teams are concerned — same registry, same
+    # UNIQUE(source, entity_type, external_id) external_ids row shape. Only lives
+    # nested inside the raw player dict (the `stats` JSONB column), not as a
+    # top-level substrate column, so it needs its own collection pass.
+    for club_id, club_name in _collect_club_team_names(build).items():
+        if club_id not in team_names or (club_name and not team_names[club_id]):
+            team_names[club_id] = club_name
+    team_map = _resolve_entities(cur, "team", team_names)
     player_map = _resolve_entities(
         cur,
         "player",
@@ -106,37 +112,68 @@ def resolve_identity_from_build(
     return IdentityMaps(team=team_map, player=player_map, match=match_map, match_key=match_key_map), report
 
 
-def enrich_payload(value: Any, maps: IdentityMaps) -> Any:
-    """Recursively inject `*_internal_id` (and `match_key`) into a payload
-    tree wherever a recognized raw TheStatsAPI id field is found — mirrors
-    the gold.* column names 1:1 (match_internal_id, team_internal_id,
-    player_internal_id, home/away_team_internal_id) so the same field always
-    means the same thing everywhere in the public API, list or detail.
+# Some nested shapes reference a player/team by a bare `id` field instead of
+# player_id/team_id (lineup entries, comparable-teams rows) — too ambiguous to
+# swap everywhere (an "id" could be anything), so it's only swapped right
+# below one of these known parent keys.
+_BARE_ID_HINTS = {
+    "starting_xi": "player",
+    "substitutes": "player",
+    "comparable_players": "player",
+    "comparable_teams": "team",
+}
+
+
+def enrich_payload(value: Any, maps: IdentityMaps, key_hint: str | None = None) -> Any:
+    """Recursively replace every raw TheStatsAPI id in a payload tree with the
+    internal id — *in place, under the same field name* (match_id, team_id,
+    player_id, home_team_id, away_team_id, club_team_id, winner_id,
+    eliminated_id, plus a handful of bare `id` fields disambiguated by
+    `_BARE_ID_HINTS`) — plus `match_key` alongside match_id. No external id is
+    left in the response body; the field name stays stable so existing
+    consumers keying off it (joins, filters, highlighting) keep working
+    unchanged, they just get a different id space.
     Mutates `value` in place and returns it for convenience.
     """
     if isinstance(value, dict):
-        _stamp(value, "match_id", "match_internal_id", maps.match)
-        if value.get("match_id") in maps.match_key:
-            value["match_key"] = maps.match_key[value["match_id"]]
-        _stamp(value, "team_id", "team_internal_id", maps.team)
-        _stamp(value, "player_id", "player_internal_id", maps.player)
-        _stamp(value, "home_team_id", "home_team_internal_id", maps.team)
-        _stamp(value, "away_team_id", "away_team_internal_id", maps.team)
-        for child in value.values():
-            enrich_payload(child, maps)
+        _swap_with_match_key(value, maps)
+        _swap(value, "team_id", maps.team)
+        _swap(value, "player_id", maps.player)
+        _swap(value, "home_team_id", maps.team)
+        _swap(value, "away_team_id", maps.team)
+        _swap(value, "club_team_id", maps.team)
+        _swap(value, "winner_id", maps.team)
+        _swap(value, "eliminated_id", maps.team)
+        bare_kind = _BARE_ID_HINTS.get(key_hint or "")
+        if bare_kind == "player":
+            _swap(value, "id", maps.player)
+        elif bare_kind == "team":
+            _swap(value, "id", maps.team)
+        for child_key, child_value in value.items():
+            enrich_payload(child_value, maps, key_hint=child_key)
     elif isinstance(value, list):
         for item in value:
-            enrich_payload(item, maps)
+            enrich_payload(item, maps, key_hint=key_hint)
     return value
 
 
-def _stamp(row: dict[str, Any], id_field: str, internal_field: str, mapping: dict[str, int]) -> None:
+def _swap_with_match_key(row: dict[str, Any], maps: IdentityMaps) -> None:
+    raw = row.get("match_id")
+    if raw is None:
+        return
+    key = maps.match_key.get(str(raw))
+    if key:
+        row["match_key"] = key
+    _swap(row, "match_id", maps.match)
+
+
+def _swap(row: dict[str, Any], id_field: str, mapping: dict[str, int]) -> None:
     raw = row.get(id_field)
     if raw is None:
         return
     internal_id = mapping.get(str(raw))
     if internal_id is not None:
-        row[internal_field] = internal_id
+        row[id_field] = internal_id
 
 
 def _collect_names(
@@ -152,6 +189,20 @@ def _collect_names(
             name = row.get(name_field)
             if external_id not in names or (name and not names[external_id]):
                 names[external_id] = name
+    return names
+
+
+def _collect_club_team_names(build: Any) -> dict[str, str | None]:
+    names: dict[str, str | None] = {}
+    for table in ("players_agg", "match_players"):
+        for row in build.rows_for(table):
+            stats = row.get("stats") or {}
+            club_id = stats.get("club_team_id")
+            if not club_id:
+                continue
+            club_name = stats.get("club_name")
+            if club_id not in names or (club_name and not names[club_id]):
+                names[club_id] = club_name
     return names
 
 

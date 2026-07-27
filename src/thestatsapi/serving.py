@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import gc
 from dataclasses import dataclass
 from pathlib import Path
@@ -772,7 +773,14 @@ def _api_payload_rows_from_bronze(
             "endpoint": endpoint,
             "entity_id": str(entity_id or ""),
             "scope": scope,
-            "payload": json_safe(identity.enrich_payload(payload, maps)),
+            # deepcopy first: `payload` often shares nested dicts (match/team/player
+            # objects from `details`/`teams`/etc.) with other payloads still to be
+            # built later in this same generator — enrich_payload mutates ids in
+            # place, and without the copy that mutation would leak into those
+            # shared objects, corrupting business logic downstream that still
+            # expects raw ids (e.g. match-scoped player_detail matching by raw
+            # player_id against a `details` entry already swapped to internal ids).
+            "payload": json_safe(identity.enrich_payload(copy.deepcopy(payload), maps)),
         }
 
     yield add("overview", service.overview(year))
@@ -830,7 +838,14 @@ def _iter_api_payload_rows(
             "endpoint": endpoint,
             "entity_id": str(entity_id or ""),
             "scope": scope,
-            "payload": json_safe(identity.enrich_payload(payload, maps)),
+            # deepcopy first: `payload` often shares nested dicts (match/team/player
+            # objects from `details`/`teams`/etc.) with other payloads still to be
+            # built later in this same generator — enrich_payload mutates ids in
+            # place, and without the copy that mutation would leak into those
+            # shared objects, corrupting business logic downstream that still
+            # expects raw ids (e.g. match-scoped player_detail matching by raw
+            # player_id against a `details` entry already swapped to internal ids).
+            "payload": json_safe(identity.enrich_payload(copy.deepcopy(payload), maps)),
         }
 
     if include_collection_payloads:

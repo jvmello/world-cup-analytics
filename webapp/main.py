@@ -196,7 +196,13 @@ def create_app(
         except json.JSONDecodeError:
             return Response(content=payload, media_type="application/json")
         if isinstance(parsed, dict):
-            parsed["internal_id"] = identity.get("internal_id")
+            # The stored payload was already built with raw ids swapped for internal
+            # ones wherever they appear nested (identity.enrich_payload, at gold-build
+            # time) — this just guarantees the *top level* of the response carries the
+            # entity's own internal id too, under the same field name convention
+            # (match_id/team_id/player_id), even for shapes that don't nest it there.
+            id_field = {"match": "match_id", "team": "team_id", "player": "player_id"}[entity_type]
+            parsed[id_field] = identity.get("internal_id")
             if identity.get("match_key"):
                 parsed["match_key"] = identity["match_key"]
         return Response(content=json.dumps(parsed), media_type="application/json")
@@ -240,7 +246,16 @@ def create_app(
         require_safe_id(player_id)
         require_safe_id(match_id)
         raw_player_id = service.gold_payloads.resolve_internal_ref("player", player_id) or player_id
-        payload_scope = f"match:{match_id}" if scope == "match" and match_id else scope
+        # match_id here may arrive as match_key/internal id/raw id (it's read straight back
+        # out of a player_detail payload's available_matches, which no longer carries the
+        # raw TheStatsAPI id — see specs/018-internal-ids/) — resolve it the same way the
+        # match_detail path param is resolved, so the gold.api_payloads scope lookup
+        # ("match:<raw_id>", built from the raw id at gold-build time) still matches.
+        raw_match_id = (
+            (service.gold_payloads.resolve_match_ref(year, match_id) or match_id)
+            if match_id else None
+        )
+        payload_scope = f"match:{raw_match_id}" if scope == "match" and raw_match_id else scope
         raw = entity_gold_response(
             year,
             "player_detail",
@@ -250,7 +265,7 @@ def create_app(
         )
         if raw is not None:
             return raw
-        return service.player_detail(year, raw_player_id, scope=scope, match_id=match_id)
+        return service.player_detail(year, raw_player_id, scope=scope, match_id=raw_match_id)
 
     def match_detail(year: int, match_id: str) -> Any:
         require_year(year)

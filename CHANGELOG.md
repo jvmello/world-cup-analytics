@@ -6,6 +6,43 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
 
 ## Não lançado
 
+### Adicionado
+- Identidade interna própria do projeto, independente do TheStatsAPI — schema
+  `core` novo (`teams`, `players`, `matches`, `external_ids`,
+  `official_schedule`), migrações `002_core_identity_schema.sql`/
+  `003_add_internal_id_columns.sql` (com rollback). Cada partida ganha
+  `match_key` (`{ano}-{numero_oficial}`, ex. `2026-7`), derivado por
+  `(venue, data local ±1 dia)` contra o calendário oficial publicado
+  (`docs/world_cup_2026_official_schedule.csv`) — o campo `matchday` do
+  TheStatsAPI é a rodada, não o número oficial FIFA 1–104, então não podia
+  virar a base do `match_key` (confirmado: Brasil x Marrocos é `matchday: 1`
+  no TheStatsAPI, mas é a partida oficial nº 7). `src/thestatsapi/identity.py`
+  resolve os ids a partir do substrato em memória do build (antes de
+  qualquer escrita no gold) e substitui, **em todo payload da API — listagens
+  e detalhe —, o id bruto do TheStatsAPI pelo id interno, sob o mesmo nome de
+  campo** (`match_id`/`team_id`/`player_id`/`home_team_id`/`away_team_id`,
+  incluindo o clube de origem do jogador — `club_team_id` — e variantes como
+  `winner_id`/`eliminated_id` e `id` solto em lineups/comparáveis), mais
+  `match_key` ao lado de `match_id`. **Nenhum id do TheStatsAPI aparece mais
+  em resposta pública** — a tabela `core.external_ids` é a única ponte entre
+  os dois espaços de id, e só é usada no servidor. Rotas de partida
+  (`/api/editions/{year}/matches/{ref}`, `/players/{ref}`, `/teams/{ref}`)
+  continuam aceitando `match_key`, id interno ou o id bruto legado no path
+  (resolução no servidor, nunca exposta). Frontend (`app.js`) monta
+  links/URLs direto com os ids que já vêm no payload — `routePath`/
+  `profileHref`/`compareHref` só precisam de tradução para o `match_key`
+  (via `indexIdentity`), já que team/player id já chegam como id interno.
+  Dois bugs pegos só em teste teste real (não em unit test): (1) construir o
+  payload mutando os dicts do substrato *in place* corrompia dados
+  reaproveitados por outro endpoint no mesmo build (o "jogo a jogo" do
+  perfil de jogador ficava sempre "indisponível") — corrigido com
+  `copy.deepcopy` antes de enriquecer; (2) uma comparação `===` entre o id
+  (agora número) e o parâmetro da URL (sempre string) quebrava a
+  reconstrução do modo Comparar ao recarregar a página — corrigido com
+  coerção via `String()`. Fora de escopo por ora: rechaveamento da curadoria
+  admin (SQLite) e das tabelas de controle de ingestão — continuam pelo id
+  bruto, ver `specs/018-internal-ids/`. Requer rebuild do gold.
+
 ### Corrigido
 - "Quem avançou" chamava de "avançou" a vitória na disputa de 3º lugar e (quando
   acontecer) a vitória na Final — mas ninguém avança de nenhuma das duas: a

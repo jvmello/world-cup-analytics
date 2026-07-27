@@ -6221,7 +6221,10 @@
 
   function findByPublicId(list, internalKey, rawKey, id) {
     if (id == null) return null;
-    return list.find(row => String(row[internalKey]) === String(id) || row[rawKey] === id) || null;
+    // player_id/team_id now hold the internal id (a number) — String() on both
+    // sides keeps this working whether `id` came from a URL (always a string)
+    // or from in-memory state (already a number).
+    return list.find(row => String(row[internalKey]) === String(id) || String(row[rawKey]) === String(id)) || null;
   }
 
   function profilePlayerSelector(players, filters, initialId = null) {
