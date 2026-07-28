@@ -134,8 +134,10 @@ class GoldPayloadRepository:
 
     def resolve_match_ref(self, year: int, ref: str) -> str | None:
         """Resolve a matches/{ref} path param into the raw TheStatsAPI id
-        used as gold.api_payloads.entity_id. `ref` may be a match_key
-        ('2026-7'), an internal numeric id, or (during the transition) the
+        used as gold.api_payloads.entity_id. `ref` may be a full match_key
+        ('2026-7'), the bare official number within `year` ('7' — the app's
+        own URLs use this form since the year is already the path's own
+        segment), an internal numeric id, or (during the transition) the
         raw id itself — tried in that order. Returns None if `ref` doesn't
         resolve to anything in core.* (caller should fall back to treating
         `ref` as already a raw id)."""
@@ -152,9 +154,9 @@ class GoldPayloadRepository:
                     FROM core.matches m
                     JOIN core.external_ids e
                         ON e.entity_type = 'match' AND e.internal_id = m.id AND e.source = 'thestatsapi'
-                    WHERE m.match_key = %s AND m.edition_year = %s
+                    WHERE m.match_key = ANY(%s) AND m.edition_year = %s
                     """,
-                    (ref, year),
+                    ([ref, f"{year}-{ref}"], year),
                 )
                 row = cur.fetchone()
                 if row:

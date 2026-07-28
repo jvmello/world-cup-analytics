@@ -42,6 +42,17 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   coerção via `String()`. Fora de escopo por ora: rechaveamento da curadoria
   admin (SQLite) e das tabelas de controle de ingestão — continuam pelo id
   bruto, ver `specs/018-internal-ids/`. Requer rebuild do gold.
+- URL de partida dentro do app usa só o número oficial (`/2026/matches/104`),
+  sem repetir o ano — o `match_key` completo (`2026-104`) continua sendo o
+  identificador canônico (útil fora de um path já escopado por edição), a
+  API só passou a aceitar o número puro como atalho, reconstruindo
+  `{year}-{ref}` com o ano que já vem no path. De quebra, a Final (Argentina
+  x Espanha) ganhou `match_key` (estava sem, porque o bundle `match_detail`
+  dela no bronze não tem `venue` — o join principal por `(venue, data)` não
+  tinha como casar): `_stamp_match_keys` ganhou um fallback por nome de fase
+  quando o venue falta, válido só quando a fase ocorre uma única vez no
+  campeonato ("Final", "Terceiro lugar") — sem isso o link dessa partida
+  caía pro id interno bruto (`/2026/matches/50`) em vez do número oficial.
 
 ### Corrigido
 - "Quem avançou" chamava de "avançou" a vitória na disputa de 3º lugar e (quando

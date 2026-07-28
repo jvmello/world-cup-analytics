@@ -132,7 +132,19 @@
     Object.values(data).forEach(indexIdentity);
   }
 
-  function publicMatchId(id) { return id != null && state.matchKeyByRawId[id] ? state.matchKeyByRawId[id] : id; }
+  // match_key is "{year}-{official_number}" (e.g. "2026-103") — a stable,
+  // cross-edition identifier on its own. Inside this app the year is
+  // already the URL's own path segment (/2026/matches/...), so repeating
+  // it here would be redundant — show just the official number. The API
+  // still accepts the bare number as a convenience (it reconstructs the
+  // full key using the year already in the request path).
+  function publicMatchId(id) {
+    if (id == null) return id;
+    const key = state.matchKeyByRawId[id];
+    if (!key) return id;
+    const dash = key.indexOf("-");
+    return dash === -1 ? key : key.slice(dash + 1);
+  }
   function publicTeamId(id) { return id != null && state.teamInternalIdByRawId[id] != null ? String(state.teamInternalIdByRawId[id]) : id; }
   function publicPlayerId(id) { return id != null && state.playerInternalIdByRawId[id] != null ? String(state.playerInternalIdByRawId[id]) : id; }
 

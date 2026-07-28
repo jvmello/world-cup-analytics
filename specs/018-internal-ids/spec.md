@@ -80,6 +80,14 @@ exatamente 1 candidato — ambíguo ou sem candidato fica `NULL` para revisão
 manual em vez de chute. `matchday` (rodada) continua existindo como campo à
 parte, nunca foi descartado.
 
+Quando o bundle `match_detail` de uma partida no bronze está incompleto (sem
+`venue` — caso real: a Final antes do bundle ser totalmente buscado), o join
+por venue não tem candidato nenhum. Fallback: casar só pelo nome da fase
+(`stage`) contra `core.official_schedule`, sem olhar data — só funciona
+quando exatamente 1 linha do calendário tem aquela fase no torneio inteiro
+("Final", "Terceiro lugar"; fases com várias partidas, como oitavas de
+final, ficam ambíguas e corretamente continuam sem `match_key`).
+
 ### Pipeline (`src/thestatsapi/identity.py` + `src/thestatsapi/serving.py`)
 
 `identity.resolve_identity_from_build(cur, year, build)` roda **antes** de
@@ -122,8 +130,10 @@ pegou):
 ### API (`webapp/main.py`, `webapp/gold_payloads.py`)
 
 Rotas de partida/seleção/jogador aceitam `match_key`
-(`/api/editions/2026/matches/2026-7`), id interno, ou (fallback) o id bruto
-do TheStatsAPI no *path* — nessa ordem de resolução
+(`/api/editions/2026/matches/2026-7`), **o número oficial puro dentro do ano
+já dado na rota** (`/api/editions/2026/matches/7` — `resolve_match_ref`
+tenta `ref` e `f"{year}-{ref}"`), id interno, ou (fallback) o id bruto do
+TheStatsAPI no *path* — nessa ordem de resolução
 (`resolve_match_ref`/`resolve_internal_ref`), sempre resolvido no servidor
 antes de tocar `gold.api_payloads`. **Nenhum id de fonte externa aparece no
 corpo da resposta** — nem em listagem, nem em detalhe. O parâmetro de query
@@ -138,9 +148,14 @@ interno (mesmo nome de campo, valor trocado), a maior parte do app não
 precisou mudar — filtros, comparações e destaque de item selecionado
 continuam comparando o mesmo campo de sempre, só que num espaço de id
 diferente. `indexIdentity()` (chamado de `getJSON`) constrói o mapa
-id-interno→`match_key` a partir de qualquer resposta vista (só as partidas
-precisam dessa tradução extra, pra URL ficar com `match_key` em vez do
-número); `routePath`/`profileHref`/`compareHref` resolvem por esse mapa.
+id-interno→`match_key` a partir de qualquer resposta vista; `publicMatchId()`
+usa esse mapa mas **descarta o prefixo `{ano}-` do match_key** antes de
+devolver — dentro do app o ano já é o próprio segmento do path
+(`/2026/matches/...`), repeti-lo seria redundante. O `match_key` completo
+continua sendo o identificador canônico (armazenado como tal em
+`core.matches`, útil por si só fora de um path já escopado por edição) —
+isso é só uma conveniência de exibição desta SPA, não uma mudança no dado.
+`routePath`/`profileHref`/`compareHref` resolvem por esse mapa.
 Três pontos que comparavam o id do payload contra o parâmetro da URL
 diretamente (seletor de jogador, de seleção, e de comparação) foram
 corrigidos para casar por id interno OU bruto, com coerção de tipo

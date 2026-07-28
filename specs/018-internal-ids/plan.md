@@ -29,9 +29,12 @@ bronze JSON (TheStatsAPI, ids brutos)
    (`identity.py`), não por um script de backfill separado: como `gold.*` é
    sempre reconstruído do zero a partir do bronze, rodar
    `make thestatsapi-serving` uma vez já popula `core.*` por completo.
-   Validado: 49 teams / 1248 players / 104 matches resolvidos, 102/104
-   `match_key` (as 2 exceções são partidas sem bundle `match_detail`
-   completo no bronze — sem `venue`, não há como casar; não é bug de join).
+   Validado: teams/players/104 matches resolvidos, 103/104 `match_key` — a
+   1 exceção restante (`mt_019700818`, oitavas Espanha x Áustria) é uma
+   partida sem bundle `match_detail` completo no bronze (sem `venue`) *e*
+   cuja fase (`round_of_32`) tem várias partidas — nem o join por venue+data
+   nem o fallback por fase (item 9) conseguem desambiguar sem chutar; não é
+   bug de join, fica para quando o bundle for re-extraído.
 4. **Código do pipeline** — `identity.py` integrado em
    `GoldServingRepository.replace_year`, rodando antes do staging.
 5. **API** — rotas de partida/seleção/jogador aceitam `match_key`/id
@@ -55,6 +58,20 @@ bronze JSON (TheStatsAPI, ids brutos)
    visíveis em teste de browser (mutação compartilhada entre payloads do
    mesmo build; comparação de tipo string/number no frontend) — ambos
    corrigidos e revalidados (testes + browser) antes de fechar.
+9. **Ajuste de ergonomia da URL + fallback de `match_key` por fase** — pedido
+   do usuário depois de usar o app rodando local: (a) URL de partida dentro
+   do app usa só o número oficial (`/2026/matches/104`), já que o ano é o
+   próprio segmento do path — `match_key` completo continua sendo o
+   identificador canônico, a API só passou a aceitar o número puro como
+   atalho (`resolve_match_ref` tenta `ref` e `f"{year}-{ref}"`); (b) a Final
+   (Argentina x Espanha) não tinha `match_key` por falta de `venue` no
+   bronze, então caía pro id interno bruto no link (`/2026/matches/50`) — 
+   `_stamp_match_keys` ganhou um fallback por nome de fase (só funciona
+   quando a fase ocorre uma única vez no torneio, ex. "Final"/"Terceiro
+   lugar" — não ajuda fases com várias partidas, como oitavas). Revalidado
+   com testes + browser (clique no card de partida agora produz
+   `/2026/matches/<n>`, deep-link de `/2026/matches/104` carrega Argentina x
+   Espanha).
 
 ## Pendências conhecidas (não bloqueiam o que foi pedido, mas ficam registradas)
 

@@ -309,15 +309,23 @@ def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]
     calendar-day boundary. Only matches with exactly one candidate are
     stamped; ambiguous/unmatched ones are left out of the map (and out of
     core.matches.match_key) for manual review instead of a guess.
+
+    Matches with no venue in bronze (an incomplete match_detail bundle —
+    e.g. the Final before its bundle was fully fetched) fall back to
+    matching by stage name alone: "Final" and "Third Place" only happen
+    once in the whole tournament, so no date/venue is needed to place them.
+    Earlier knockout rounds share a stage across several matches and
+    correctly stay unresolved here rather than guess.
     """
     cur.execute(
-        "SELECT official_match_number, match_date, venue_name FROM core.official_schedule WHERE edition_year = %s",
+        "SELECT official_match_number, match_date, venue_name, stage FROM core.official_schedule WHERE edition_year = %s",
         (year,),
     )
     schedule = cur.fetchall()
 
     match_key_map: dict[str, str] = {}
     updates: list[tuple[int, str, int]] = []
+    unresolved: list[tuple[dict[str, Any], str, int]] = []
     for row in build.matches:
         match_id = row.get("match_id")
         internal_id = match_map.get(match_id)
@@ -325,14 +333,31 @@ def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]
             continue
         venue = (row.get("venue_name") or "").strip().casefold()
         local_date = _parse_utc_date(row.get("match_date"))
-        if not venue or local_date is None:
+        candidates = (
+            [
+                number
+                for number, sched_date, sched_venue, _stage in schedule
+                if sched_date is not None
+                and (sched_venue or "").strip().casefold() == venue
+                and abs((sched_date - local_date).days) <= 1
+            ]
+            if venue and local_date is not None
+            else []
+        )
+        if len(candidates) == 1:
+            match_key = f"{year}-{candidates[0]}"
+            match_key_map[match_id] = match_key
+            updates.append((internal_id, match_key, candidates[0]))
+        else:
+            unresolved.append((row, match_id, internal_id))
+
+    for row, match_id, internal_id in unresolved:
+        stage = (row.get("stage") or "").strip().casefold()
+        if not stage:
             continue
         candidates = [
-            number
-            for number, sched_date, sched_venue in schedule
-            if sched_date is not None
-            and (sched_venue or "").strip().casefold() == venue
-            and abs((sched_date - local_date).days) <= 1
+            number for number, _date, _venue, sched_stage in schedule
+            if (sched_stage or "").strip().casefold() == stage
         ]
         if len(candidates) == 1:
             match_key = f"{year}-{candidates[0]}"
