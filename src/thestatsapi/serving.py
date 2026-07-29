@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import gc
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
+from . import identity
 from .config import WORLD_CUP_2026_EDITION, database_url_from_env
 from webapp.kit_colors import kits_for
 from webapp.thestatsapi_service import TheStatsApiBronzeService, json_safe, number
@@ -210,18 +212,21 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "away_team_id", "away_team_name", "home_score", "away_score",
         "penalty_home_score", "penalty_away_score", "winner_name", "decided_by",
         "home_xg", "away_xg", "home_shots", "away_shots", "detail",
+        "match_internal_id", "match_key", "home_team_internal_id", "away_team_internal_id",
     ),
     "match_players": (
         "edition_year", "match_id", "player_id", "team_id", "team_name",
         "player_name", "position", "resolved_position", "benchmark_position",
         "scope", "minutes_played", "goals", "assists", "xg", "xa", "shots",
         "rating", "impact_score", "stats",
+        "match_internal_id", "team_internal_id", "player_internal_id",
     ),
     "match_shots": (
         "edition_year", "match_id", "shot_id", "team_id", "team_name",
         "player_id", "player_name", "minute", "x", "y", "xg", "body_part",
         "shot_type", "shot_outcome", "is_goal", "is_on_target", "is_penalty",
         "payload",
+        "match_internal_id", "team_internal_id", "player_internal_id",
     ),
     "players_agg": (
         "edition_year", "scope", "player_id", "player_name", "team_id",
@@ -229,16 +234,19 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "games", "minutes_played", "goals", "assists", "xg", "xa", "shots",
         "rating", "impact_score", "radar", "radar_dimensions", "benchmarks",
         "stats",
+        "player_internal_id", "team_internal_id",
     ),
     "teams_agg": (
         "edition_year", "team_id", "team_name", "group_name", "played", "wins",
         "draws", "losses", "points", "goals_for", "goals_against",
         "goal_difference", "xg", "xga", "xg_difference", "shots", "stats",
+        "team_internal_id",
     ),
     "standings": (
         "edition_year", "group_name", "position", "team_id", "team_name",
         "played", "wins", "draws", "losses", "points", "goals_for",
         "goals_against", "goal_difference", "classification_status", "row",
+        "team_internal_id",
     ),
     "edition_summary": (
         "edition_year", "matches", "finished", "teams", "players", "goals",
@@ -315,6 +323,9 @@ def build_gold_substrate(
             teams=teams,
             players_agg=players_agg,
             substrate=substrate,
+            # --dry-run never touches Postgres, so there is no identity resolution —
+            # payloads come back without internal_id/match_key in this mode.
+            maps=identity.IdentityMaps(),
         ) if include_api_payloads else [],
         **substrate,
     )
@@ -335,7 +346,7 @@ def rebuild_gold_serving(
     )
     counts = GoldServingRepository(database_url).replace_year(
         build,
-        api_payload_rows=_api_payload_rows_from_bronze(service, year),
+        api_payload_rows_factory=lambda maps: _api_payload_rows_from_bronze(service, year, maps),
     )
     # replace_year frees the substrate lists as it stages them, so the reported counts
     # come from what was actually inserted.
@@ -358,7 +369,7 @@ class GoldServingRepository:
         self,
         build: GoldServingBuild,
         *,
-        api_payload_rows: Iterable[dict[str, Any]] | None = None,
+        api_payload_rows_factory: Callable[[identity.IdentityMaps], Iterable[dict[str, Any]]] | None = None,
     ) -> dict[str, int]:
         import psycopg2
         import psycopg2.extras
@@ -368,6 +379,20 @@ class GoldServingRepository:
             with conn.cursor() as cur:
                 for statement in SCHEMA_STATEMENTS:
                     cur.execute(statement)
+                # Resolve TheStatsAPI ids -> core.* internal ids from the in-memory
+                # substrate *before* anything is staged, so every gold row (including
+                # api_payloads JSON bodies, generated next) carries match_internal_id/
+                # team_internal_id/player_internal_id/match_key from the start.
+                maps, report = identity.resolve_identity_from_build(cur, build.year, build)
+                print(
+                    f"TheStatsAPI identity resolved for {build.year}: "
+                    f"teams={report['teams_resolved']}, players={report['players_resolved']}, "
+                    f"matches={report['matches_resolved']}, "
+                    f"without_match_key={report['matches_without_match_key']}"
+                )
+                api_payload_rows = (
+                    api_payload_rows_factory(maps) if api_payload_rows_factory is not None else None
+                )
                 for table in GOLD_TABLES:
                     staging = f"_staging_{table}"
                     cur.execute(f"DROP TABLE IF EXISTS gold.{staging}")
@@ -716,6 +741,7 @@ def _api_payload_rows(
     teams: list[dict[str, Any]],
     players_agg: list[dict[str, Any]],
     substrate: dict[str, list[dict[str, Any]]],
+    maps: identity.IdentityMaps,
 ) -> list[dict[str, Any]]:
     return list(
         _iter_api_payload_rows(
@@ -725,6 +751,7 @@ def _api_payload_rows(
             teams=teams,
             players_agg=players_agg,
             substrate=substrate,
+            maps=maps,
         )
     )
 
@@ -732,6 +759,7 @@ def _api_payload_rows(
 def _api_payload_rows_from_bronze(
     service: TheStatsApiBronzeService,
     year: int,
+    maps: identity.IdentityMaps,
 ) -> Iterable[dict[str, Any]]:
     def add(
         endpoint: str,
@@ -745,7 +773,14 @@ def _api_payload_rows_from_bronze(
             "endpoint": endpoint,
             "entity_id": str(entity_id or ""),
             "scope": scope,
-            "payload": json_safe(payload),
+            # deepcopy first: `payload` often shares nested dicts (match/team/player
+            # objects from `details`/`teams`/etc.) with other payloads still to be
+            # built later in this same generator — enrich_payload mutates ids in
+            # place, and without the copy that mutation would leak into those
+            # shared objects, corrupting business logic downstream that still
+            # expects raw ids (e.g. match-scoped player_detail matching by raw
+            # player_id against a `details` entry already swapped to internal ids).
+            "payload": json_safe(identity.enrich_payload(copy.deepcopy(payload), maps)),
         }
 
     yield add("overview", service.overview(year))
@@ -774,6 +809,7 @@ def _api_payload_rows_from_bronze(
         teams=teams,
         players_agg=players_agg,
         substrate=substrate,
+        maps=maps,
         include_collection_payloads=False,
     )
 
@@ -786,6 +822,7 @@ def _iter_api_payload_rows(
     teams: list[dict[str, Any]],
     players_agg: list[dict[str, Any]],
     substrate: dict[str, list[dict[str, Any]]],
+    maps: identity.IdentityMaps,
     include_collection_payloads: bool = True,
 ) -> Iterable[dict[str, Any]]:
 
@@ -801,7 +838,14 @@ def _iter_api_payload_rows(
             "endpoint": endpoint,
             "entity_id": str(entity_id or ""),
             "scope": scope,
-            "payload": json_safe(payload),
+            # deepcopy first: `payload` often shares nested dicts (match/team/player
+            # objects from `details`/`teams`/etc.) with other payloads still to be
+            # built later in this same generator — enrich_payload mutates ids in
+            # place, and without the copy that mutation would leak into those
+            # shared objects, corrupting business logic downstream that still
+            # expects raw ids (e.g. match-scoped player_detail matching by raw
+            # player_id against a `details` entry already swapped to internal ids).
+            "payload": json_safe(identity.enrich_payload(copy.deepcopy(payload), maps)),
         }
 
     if include_collection_payloads:
