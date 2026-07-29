@@ -532,6 +532,16 @@
     "USA": ["Estados Unidos", "usa"], "United States": ["Estados Unidos", "usa"], "Uruguay": ["Uruguai", "uru"],
     "Uzbekistan": ["Uzbequistão", "uzb"], "Costa Rica": ["Costa Rica", "crc"], "Denmark": ["Dinamarca", "den"],
     "Poland": ["Polônia", "pol"], "Serbia": ["Sérvia", "srb"], "Cameroon": ["Camarões", "cmr"], "Wales": ["País de Gales", "wal"],
+    // Countries introduced by the Women's World Cup editions (2019/2023) with
+    // no men's-edition overlap yet — no flag SVG asset for these (falls back
+    // to the existing text-code badge, same degradation as any other unknown
+    // team). Team names arrive already stripped of " Women's"/aliased by
+    // src/statsbomb/silver.py's `_clean_team_name` (e.g. "Korea Republic" ->
+    // "South Korea", already covered above).
+    "Chile": ["Chile", "chi"], "China": ["China", "chn"], "Italy": ["Itália", "ita"],
+    "Jamaica": ["Jamaica", "jam"], "Nigeria": ["Nigéria", "nga"], "Thailand": ["Tailândia", "tha"],
+    "Philippines": ["Filipinas", "phi"], "Ireland": ["Irlanda", "irl"], "Vietnam": ["Vietnã", "vie"],
+    "Zambia": ["Zâmbia", "zam"],
   };
   const availableFlagCodes = new Set(["alg", "arg", "aus", "aut", "bel", "bih", "bra", "can", "civ", "cmr", "cod", "col", "cpv", "crc", "cro", "cuw", "cze", "den", "ecu", "egy", "eng", "esp", "fra", "ger", "gha", "hai", "irn", "irq", "jor", "jpn", "kor", "ksa", "mar", "mex", "ned", "nor", "nzl", "pan", "par", "pol", "por", "qat", "rsa", "sco", "sen", "srb", "sui", "swe", "tun", "tur", "uru", "usa", "uzb", "wal"]);
   const teamColors = {
@@ -1462,41 +1472,7 @@
     return fragment;
   }
 
-  function renderArchiveOverview(data) {
-    const fragment = dashboardShell("O torneio em perspectiva", "Resultados, protagonistas e contexto da edição em um só lugar.", data);
-    const metrics = kpis(data.summary || {}, ["matches", "finished", "goals", "teams", "players", "shots", "xg", "champion", "goals_per_match"]);
-    if (metrics) fragment.append(metrics);
-    if (data.matches_today?.length) fragment.append(section("Jogos do dia", `${data.matches_today.length} partidas`, node("div", { class: "score-grid" }, data.matches_today.map(matchCard))));
-    const scheduleColumns = [
-      data.recent_matches?.length ? section("Últimos resultados", "Mais recentes", node("div", { class: "home-match-list" }, data.recent_matches.map(matchCard))) : null,
-      data.upcoming_matches?.length ? section("Próximos jogos", "Agenda", node("div", { class: "home-match-list" }, data.upcoming_matches.map(matchCard))) : null,
-    ].filter(Boolean);
-    if (scheduleColumns.length) fragment.append(node("div", { class: "home-schedule-grid" }, scheduleColumns));
-
-    const highlights = data.highlights || {};
-    const featureCards = [
-      ["Seleção em destaque", highlights.top_team, teamName],
-      ["Jogador em destaque", highlights.top_player, personName],
-    ].filter(([, item]) => item);
-    if (featureCards.length) fragment.append(section("Destaques da edição", "Lideranças do recorte", node("div", { class: "feature-grid" },
-      featureCards.map(([kicker, item, getName]) => node("article", { class: "feature-card" }, [
-        node("p", { class: "eyebrow", text: kicker }),
-        node("h3", { text: getName(item) }),
-        node("dl", { class: "feature-stats" }, entries(item)
-          .filter(([key, value]) => number(value) !== null && !/edition|year/i.test(key))
-          .slice(0, 4)
-          .map(([key, value]) => node("div", {}, [node("dt", { text: metricName(key) }), node("dd", { text: formatValue(value) })]))),
-      ]))
-    )));
-    if (!metrics && !featureCards.length) fragment.append(emptyState());
-    els.view.replaceChildren(fragment);
-  }
-
   function renderOverview(data) {
-    if (state.year !== DEFAULT_YEAR) {
-      renderArchiveOverview(data);
-      return;
-    }
     state.overviewData = data;
     const fragment = document.createDocumentFragment();
     const message = first(data, ["notice", "message", "coverage_message", "warning"]);
@@ -1504,9 +1480,13 @@
     const summary = homeSummaryStrip(data.summary || {});
     if (summary) fragment.append(summary);
 
-    const pulse = homePulse(data.pulse || {});
-    if (pulse) fragment.append(section("Pulso da Copa", null, pulse, "home-pulse-section"));
-
+    // "Pulso da Copa" (today's agenda / live pulse / next-phase countdown)
+    // is deliberately not rendered here — the home page is meant to look
+    // identical across every edition (only the color skin changes), and
+    // the pulse field only ever gets populated on 2026's own precomputed
+    // payload (the only edition with a match not yet finished). The
+    // `homePulse` helper is left defined, not deleted, in case a future
+    // in-progress edition (2030+) needs a dedicated live view again.
     const bracket = homeBracketSummary(data.knockout_summary || {});
     if (bracket) fragment.append(section("Caminho do mata-mata", null, bracket, "home-bracket-section"));
 
@@ -1535,8 +1515,11 @@
     ]);
     if (teamPanels.length) fragment.append(section("Seleções em destaque", null, node("div", { class: "home-ranking-grid is-teams" }, teamPanels), "home-leaders-section home-team-leaders-section"));
 
-    const explorer = homeDiscoveryLab(data.discoveries || {});
-    if (explorer) fragment.append(section("Explorar estatísticas", null, explorer, "home-explore-section"));
+    // "Explorar estatísticas" (discoveries/curiosities) is 2026-only rich
+    // content built from TheStatsAPI's own curated data — not rendered here
+    // for the same reason as the pulse section above: every edition's home
+    // page should look the same, and this has no equivalent for the other
+    // editions without building a second payload machine just for it.
     if (!summary && !leaderPanels.length) fragment.append(emptyState());
     els.view.replaceChildren(fragment);
   }

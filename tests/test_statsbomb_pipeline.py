@@ -15,6 +15,24 @@ from statsbomb.config import (
 from statsbomb import serving, silver
 
 
+def test_config_seasons_expose_gender() -> None:
+    assert SEASONS_BY_YEAR[2019].gender == "women"
+    assert SEASONS_BY_YEAR[2023].gender == "women"
+    assert SEASONS_BY_YEAR[2022].gender == "men"
+    assert SEASONS_BY_YEAR[2018].gender == "men"
+
+
+def test_clean_team_name_strips_womens_suffix_and_normalizes_aliases() -> None:
+    assert silver._clean_team_name("France Women's") == "France"
+    assert silver._clean_team_name("Zambia W") == "Zambia"
+    assert silver._clean_team_name("Korea Republic") == "South Korea"
+    assert silver._clean_team_name("China PR") == "China"
+    assert silver._clean_team_name("Republic of Ireland") == "Ireland"
+    assert silver._clean_team_name("Brazil") == "Brazil"
+    assert silver._clean_team_name(None) is None
+    assert pd.isna(silver._clean_team_name(float("nan")))
+
+
 def test_config_covers_2019_2022_2023_with_correct_competition() -> None:
     # Regression for the scope bug this feature is actually about: 2019/2023
     # are the Women's World Cup (competition_id=72), not the Men's (43) —
@@ -157,6 +175,7 @@ def test_build_gold_substrate_shapes(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert len(build.teams_agg) == 3
     assert build.api_payloads == []
     assert build.edition_summary[0]["summary"]["competition_label"] == "Copa do Mundo Feminina"
+    assert build.edition_summary[0]["summary"]["gender"] == "women"
 
     match_row = next(row for row in build.matches if row["match_id"] == "1")
     assert match_row["winner_name"] == "New Zealand Women's"
@@ -177,7 +196,9 @@ def test_group_name_survives_nan_raw_group_without_becoming_literal_nan() -> Non
     # pd.NA/float('nan') is truthy in Python — `x or y` silently keeps the NaN
     # instead of falling through to the fallback, which used to serialize as
     # the literal string "nan" in gold.standings.group_name.
-    assert serving._group_name(2023, "New Zealand Women's", float("nan")) == "A"
+    # Team names arrive already stripped of " Women's" by silver.py's
+    # _clean_team_name by the time they reach _group_name.
+    assert serving._group_name(2023, "New Zealand", float("nan")) == "A"
     assert serving._clean(float("nan")) is None
     assert serving._clean("A") == "A"
 

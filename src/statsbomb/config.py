@@ -29,6 +29,10 @@ class StatsBombSeason:
     def competition_label(self) -> str:
         return COMPETITION_LABELS[self.competition_id]
 
+    @property
+    def gender(self) -> str:
+        return "women" if self.competition_id == WOMEN_WORLD_CUP else "men"
+
 
 WORLD_CUP_SEASONS = [
     # Men's World Cup (StatsBomb competition_id=43)

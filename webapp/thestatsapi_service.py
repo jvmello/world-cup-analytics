@@ -344,12 +344,13 @@ class TheStatsApiBronzeService:
     ) -> dict[str, Any]:
         pulse = pulse or cls.home_pulse(fixtures)
         knockout = cls.knockout_state(fixtures)
-        visible_rounds = [
-            round_
-            for round_ in knockout["rounds"]
-            if round_["matches"]
-            and round_["name"] in {pulse.get("current_phase"), pulse.get("next_phase")}
-        ]
+        # 2026-07-30: the home page shows the same bracket recap for every
+        # edition (only the color skin differs) — StatsBomb-backed editions
+        # (all fully played out) show every knockout round with results, so
+        # this no longer filters down to just current/next phase. That
+        # narrower view only made sense for the "what's happening now" pulse
+        # framing, which was dropped from the unified home page too.
+        visible_rounds = [round_ for round_ in knockout["rounds"] if round_["matches"]]
         return {
             "current_phase": pulse.get("current_phase"),
             "next_phase": pulse.get("next_phase"),

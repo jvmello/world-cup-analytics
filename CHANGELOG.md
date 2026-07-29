@@ -7,6 +7,30 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
 ## Não lançado
 
 ### Adicionado
+- Unificação visual entre edições: a Home/overview usa o mesmo template rico
+  (KPIs, ranking de líderes de gols/xG/assistências, recorte do mata-mata,
+  destaques) para todas as edições — antes só 2026 tinha essas seções,
+  edições históricas caíam num resumo bem mais simples
+  (`renderArchiveOverview`, removido). `DataService.overview()` (caminho
+  genérico, usado por toda edição sem `gold.api_payloads`) ganhou
+  `leaders.players.{goals,xg,assists}`, `leaders.teams.{xg,xg_difference,
+  goals_for,xga}` e `knockout_summary.rounds` — computados a partir dos
+  mesmos frames que já existiam (`teams_frame`/`players_frame`/
+  `matches_frame`), sem criar uma segunda máquina de payloads. Métricas
+  exclusivas da TheStatsAPI sem equivalente na StatsBomb (rating, impacto na
+  partida, radar por posição) continuam de fora dessas 3 edições — mesmas
+  telas e seções, não os mesmos números. Nomes de seleção femininas
+  (StatsBomb 2019/2023) tiveram o sufixo " Women's"/" W" removido
+  (`src/statsbomb/silver.py:_clean_team_name`) e alguns nomes normalizados
+  pra bater com a convenção já usada (`Korea Republic`→`South Korea`,
+  `China PR`→`China`, `Republic of Ireland`→`Ireland`) — CSVs de calendário
+  oficial e o gold no Postgres foram regenerados. `StatsBombSeason` ganhou
+  um campo `gender` ("men"/"women"), propagado até `/api/editions` — só o
+  dado por enquanto, sem filtro/separação na UI (fica pra quando o acervo
+  histórico cobrir os dois gêneros em mais edições). `countryMeta` (app.js)
+  ganhou as seleções que só aparecem nessas 3 edições (Chile, China, Itália,
+  Jamaica, Nigéria, Tailândia, Filipinas, Irlanda, Vietnã, Zâmbia) — sem
+  bandeira própria ainda, cai no fallback de sigla já existente.
 - Três novas edições via StatsBomb open data: 2019 (Copa do Mundo Feminina,
   França), 2022 (Copa do Mundo, Catar) e 2023 (Copa do Mundo Feminina,
   Austrália/Nova Zelândia) — pacote novo `src/statsbomb/` (bronze/silver em

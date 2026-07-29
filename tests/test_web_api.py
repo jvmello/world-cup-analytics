@@ -270,6 +270,36 @@ def test_health_and_edition_overviews(tmp_path: Path) -> None:
     assert overview_2026.json()["coverage"]["partial"] is True
 
 
+def test_generic_overview_exposes_leaders_and_knockout_summary(tmp_path: Path) -> None:
+    # Regression for unifying the home/overview screen across every edition
+    # (2026-07-29 ask: 2019/2022/2023 should show the same charts as 2026) —
+    # the generic (non-2026, non-gold-cutover) overview path needed new
+    # `leaders`/`knockout_summary` fields so the same frontend components
+    # (home-ranking panels, bracket recap) that 2026's own precomputed
+    # payload already feeds can also render for these editions.
+    overview = _client(tmp_path).get("/api/editions/2022/overview").json()
+
+    assert overview["leaders"]["players"]["goals"][0]["player_name"] == "Lionel Messi"
+    assert overview["leaders"]["teams"]["xg"][0]["team_name"] == "Argentina"
+    # goals_for is the metric key the frontend's home-overview team panel
+    # reads (matches 2026's own precomputed payload shape) — the fixture's
+    # gold_team_shot_summary only has "goals", aliased onto "goals_for" by
+    # DataService._rename_gold_teams... but that alias only fires for the
+    # Postgres substrate path, not this all-parquet fixture, so it's simply
+    # absent here (graceful, same as any other missing metric).
+    assert overview["leaders"]["teams"].get("goals_for") == []
+
+    rounds = {round_["name"]: round_ for round_ in overview["knockout_summary"]["rounds"]}
+    assert "Final" in rounds
+    final_match = rounds["Final"]["matches"][0]
+    assert final_match["home"]["team_name"] == "Argentina"
+    assert final_match["away"]["team_name"] == "France"
+    assert final_match["status"] == "finished"
+    # 3-3 in regulation — a draw decided by penalties has no score-derived
+    # winner; `winner_name` intentionally stays unset rather than guessing.
+    assert final_match["winner_name"] is None
+
+
 def test_competition_teams_players_and_matches(tmp_path: Path) -> None:
     client = _client(tmp_path)
 
@@ -2054,12 +2084,20 @@ def test_2026_home_is_a_compact_editorial_match_center() -> None:
         assert f"function {function_name}" in app_js
 
     for heading in (
-        "Pulso da Copa",
         "Caminho do mata-mata",
         "Líderes da Copa",
-        "Explorar estatísticas",
     ):
         assert heading in overview
+    # 2026-07-30: the home page was standardized across every edition (only
+    # the color skin should differ) — "Pulso da Copa" (live tournament
+    # pulse) and "Explorar estatísticas" (discoveries/curiosities) have no
+    # equivalent for the StatsBomb-backed editions without building a second
+    # payload machine, so both were dropped from the render call entirely
+    # rather than kept 2026-exclusive. The helper functions themselves
+    # (`homePulse`, `homeDiscoveryLab`, etc.) stay defined/unused in case a
+    # future in-progress edition needs them again.
+    assert 'section("Pulso da Copa"' not in overview
+    assert 'section("Explorar estatísticas"' not in overview
 
     assert "home-summary-strip" in app_js
     # The stale pulse headline ("N vagas nas oitavas...") was removed on 2026-07-09:
@@ -2073,9 +2111,9 @@ def test_2026_home_is_a_compact_editorial_match_center() -> None:
         assert f'"{tab}"' in overview
     assert "flagNode" in overview
     assert "openMatchQuickView" in overview
-    assert "data.pulse" in overview
+    assert "data.pulse" not in overview
     assert "data.knockout_summary" in overview
-    assert "data.discoveries" in overview
+    assert "data.discoveries" not in overview
     assert "const fragment = document.createDocumentFragment();" in overview
     assert "dashboardShell(" not in overview
     assert "score-grid" not in overview

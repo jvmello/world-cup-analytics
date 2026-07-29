@@ -76,7 +76,9 @@ def _group_name(edition_year: int, team_name: Any, raw_group: Any) -> Any:
     fallback = _GROUP_FALLBACK.get(edition_year)
     if not fallback or not team_name:
         return None
-    return fallback.get(str(team_name).replace(" Women's", "").strip())
+    # Team names arrive already stripped of the " Women's"/" W" suffix by
+    # silver.py's `_clean_team_name` by the time they reach here.
+    return fallback.get(str(team_name).strip())
 
 
 def _parse_clock(value: Any) -> float | None:
@@ -567,6 +569,7 @@ def build_edition_summary_row(
             "summary": {
                 "source": "statsbomb",
                 "competition_label": season.competition_label,
+                "gender": season.gender,
                 "competition_id": season.competition_id,
                 "season_id": season.season_id,
             },

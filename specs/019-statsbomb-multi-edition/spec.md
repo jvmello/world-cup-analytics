@@ -155,3 +155,58 @@ passando sem alteração — regressão direta de que a extração de
   2019/2022/2023 aplicando paleta e selo de competição distintos;
   atribuição StatsBomb visível no rodapé e na página Sobre para essas
   edições.
+
+## Atualização 2026-07-29: paridade visual entre edições + limpeza de nomes
+
+Pedido do usuário: todas as edições devem mostrar as mesmas telas/gráficos
+que 2026 (não uma versão simplificada), sem tentar replicar métricas que a
+StatsBomb não tem (rating, impacto na partida, radar por posição — decisão
+confirmada com o usuário, não presumida). Também: tirar "Women's" dos nomes
+de seleção feminina, traduzir seleções novas, e expor um flag de gênero por
+edição (dado só, sem UI de filtro ainda).
+
+- **Home unificada**: `renderArchiveOverview` (app.js) removido;
+  `renderOverview` (antes só 2026) virou o único template, usado por toda
+  edição. `DataService.overview()` (caminho genérico) ganhou `leaders.
+  players.{goals,xg,assists}`, `leaders.teams.{xg,xg_difference,goals_for,
+  xga}` (reaproveitando `_rank()`, já usado por `highlights`) e
+  `knockout_summary.rounds` (novo — agrupa partidas de mata-mata por fase,
+  sem precisar resolver placeholder de vaga já que toda partida histórica
+  tem os dois lados definidos). "Pulso da Copa" (agenda ao vivo/próxima
+  fase) não foi removido do frontend — simplesmente não recebe dado de
+  nenhuma edição finalizada e o próprio `homePulse()` já retorna `null`
+  nesse caso; mantido pronto pra uma futura edição em andamento.
+- **Achado real, não assumido**: a Final de 2026 (Espanha x Argentina)
+  segue `status: scheduled` sem placar tanto no Postgres quanto na própria
+  TheStatsAPI (confirmado rodando `make thestatsapi-sync` de verdade,
+  com autorização do usuário antes de gastar a chamada paga) — não é
+  staleness do pipeline, a fonte em si ainda não publicou o resultado.
+  Por isso 2026 legitimamente continua mostrando "Pulso da Copa" com a
+  Final como próximo confronto — é o retrato fiel do dado disponível, não
+  um bug.
+- **Limpeza de nomes** (`src/statsbomb/silver.py:_clean_team_name`,
+  regex `\s*Women's$|\s+W$` + alias `Korea Republic→South Korea`,
+  `China PR→China`, `Republic of Ireland→Ireland`): aplicada em toda coluna
+  de nome de time nas 4 tabelas silver (matches/lineups/events/shots).
+  `docs/world_cup_{2019,2022,2023}_official_schedule.csv` regenerados com
+  nomes limpos (mantém consistência com o join de `identity.py`); gold
+  reconstruído nas 3 edições. `KNOWN_CHAMPIONS` (data_service.py) corrigido
+  (tinha "United States Women's"/"Spain Women's" hardcoded).
+  `webapp/static/app.js`'s `countryMeta` ganhou 10 seleções que só aparecem
+  nessas edições (sem flag SVG própria — cai no fallback de sigla).
+- **Flag de gênero**: `StatsBombSeason.gender` (`men`/`women`), propagado
+  via `gold.edition_summary.summary` até `/api/editions[].gender`. Sem
+  filtro/separação no seletor de edição ainda — decisão explícita do
+  usuário, adiada até o acervo histórico cobrir os dois gêneros em mais
+  edições.
+- **Bug real corrigido durante o trabalho**: o alias `goals_for`→`goals`
+  em `_rename_gold_teams` (adicionado na sessão anterior pra compatibilizar
+  com `teams()`/`players()`) quebrava silenciosamente o novo `leaders.
+  teams.goals_for` do overview, porque a coluna `goals_for` deixava de
+  existir depois do rename. Trocado de rename pra alias (mantém as duas
+  colunas), já que o overview de 2026 usa literalmente `goals_for` como
+  nome de campo no seu payload pré-computado.
+- Fora de escopo, confirmado com o usuário: réplica de rating/impact
+  score/radar-com-benchmark pra StatsBomb; `discoveries`
+  (`homeDiscoveryLab`) não generalizado — específico demais da TheStatsAPI,
+  segue vazio/oculto pras 3 edições novas.

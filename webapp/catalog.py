@@ -71,23 +71,30 @@ def discover_editions(data_root: Path, *, gold_payloads: Any | None = None) -> l
     return sorted(years, reverse=True)
 
 
-def _competition_labels(gold_payloads: Any | None) -> dict[int, str]:
+def _edition_meta(gold_payloads: Any | None) -> dict[int, dict[str, str]]:
     if gold_payloads is None:
         return {}
-    labels: dict[int, str] = {}
+    meta: dict[int, dict[str, str]] = {}
     for row in gold_payloads.known_editions():
         summary = row.get("summary") or {}
-        label = summary.get("competition_label") if isinstance(summary, dict) else None
-        if label:
-            labels[int(row["edition_year"])] = label
-    return labels
+        if not isinstance(summary, dict):
+            continue
+        year = int(row["edition_year"])
+        entry = {}
+        if summary.get("competition_label"):
+            entry["competition_label"] = summary["competition_label"]
+        if summary.get("gender"):
+            entry["gender"] = summary["gender"]
+        if entry:
+            meta[year] = entry
+    return meta
 
 
 def edition_catalog(data_root: Path, *, gold_payload_repository: Any | None = None) -> dict[str, Any]:
     editions = []
     fifa_root = data_root / "silver/fifa_pdf/world_cup"
     thestatsapi_root = data_root / "bronze/thestatsapi/world_cup"
-    competition_labels = _competition_labels(gold_payload_repository)
+    edition_meta = _edition_meta(gold_payload_repository)
     for year in discover_editions(data_root, gold_payloads=gold_payload_repository):
         fifa_files = list((fifa_root / str(year)).glob("*.csv"))
         is_fifa = bool(fifa_files)
@@ -148,7 +155,11 @@ def edition_catalog(data_root: Path, *, gold_payload_repository: Any | None = No
                     if is_fifa
                     else "event"
                 ),
-                "competition_label": competition_labels.get(year, "Copa do Mundo"),
+                "competition_label": edition_meta.get(year, {}).get("competition_label", "Copa do Mundo"),
+                # Data flag only for now — no gender filter/split in the edition
+                # selector yet (deferred until the historical archive covers
+                # both genders across every decade, not just 2019/2022/2023).
+                "gender": edition_meta.get(year, {}).get("gender", "men"),
                 "capabilities": capabilities,
                 "menus": menus,
             }

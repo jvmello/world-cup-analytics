@@ -37,9 +37,9 @@ KNOWN_CHAMPIONS = {
     1986: "Argentina",
     1990: "West Germany",
     2018: "France",
-    2019: "United States Women's",
+    2019: "United States",
     2022: "Argentina",
-    2023: "Spain Women's",
+    2023: "Spain",
 }
 
 
@@ -223,7 +223,16 @@ class DataService:
     def _rename_gold_teams(frame: pd.DataFrame) -> pd.DataFrame:
         if frame.empty:
             return frame
-        return frame.rename(columns={"goals_for": "goals"})
+        # Alias, not rename: `teams()`/`players()` (legacy, shared with the
+        # 1958-2018 all-parquet editions) expect "goals"; the overview's
+        # `leaders.teams` ranking (2026's own precomputed payload shape,
+        # which this generic path now also feeds for other editions) expects
+        # "goals_for". Postgres's own column is "goals_for" — keep both
+        # names live rather than picking one and breaking the other reader.
+        frame = frame.copy()
+        if "goals_for" in frame.columns and "goals" not in frame.columns:
+            frame["goals"] = frame["goals_for"]
+        return frame
 
     def _gold_shots_frame(self, year: int) -> pd.DataFrame:
         """`gold.match_shots` doesn't carry match-level context (date, stage,
@@ -397,6 +406,52 @@ class DataService:
             ),
         }
 
+    # Bracket rounds in play order — StatsBomb's `competition_stage` values
+    # match these exactly; TheStatsAPI-style slugs are used for `round.id`
+    # only as a stable key, not read back from anywhere.
+    _KNOCKOUT_ROUND_ORDER = (
+        ("Round of 32", "round_of_32"),
+        ("Round of 16", "round_of_16"),
+        ("Quarter-finals", "quarter_final"),
+        ("Semi-finals", "semi_final"),
+        ("3rd Place Final", "third_place"),
+        ("Final", "final"),
+    )
+
+    def _knockout_summary(self, matches: pd.DataFrame) -> dict[str, Any]:
+        stage_column = next(
+            (c for c in ("competition_stage", "stage") if c in matches.columns),
+            None,
+        )
+        if not stage_column or matches.empty:
+            return {}
+        rounds = []
+        for stage_name, stage_id in self._KNOCKOUT_ROUND_ORDER:
+            stage_matches = matches[matches[stage_column].astype(str).eq(stage_name)]
+            if stage_matches.empty:
+                continue
+            round_matches = []
+            for _, match in stage_matches.iterrows():
+                home_score, away_score = match.get("home_score"), match.get("away_score")
+                winner_name = None
+                if pd.notna(home_score) and pd.notna(away_score) and home_score != away_score:
+                    winner_name = match.get("home_team") if home_score > away_score else match.get("away_team")
+                round_matches.append(
+                    {
+                        "match_id": match.get("match_id"),
+                        "stage": stage_name,
+                        "home": {"defined": True, "team_name": match.get("home_team")},
+                        "away": {"defined": True, "team_name": match.get("away_team")},
+                        "home_score": home_score,
+                        "away_score": away_score,
+                        "status": "finished" if pd.notna(home_score) and pd.notna(away_score) else "scheduled",
+                        "winner_name": winner_name,
+                        "match_date": match.get("match_date"),
+                    }
+                )
+            rounds.append({"id": stage_id, "name": stage_name, "matches": round_matches})
+        return {"rounds": rounds} if rounds else {}
+
     def overview(self, year: int) -> dict[str, Any]:
         if self._gold_cutover_active(year):
             return self._gold_or_unavailable(year, "overview")
@@ -422,11 +477,59 @@ class DataService:
                 if not scores.empty and scores.notna().all(axis=1).any()
                 else None
             )
+        finished = (
+            int(matches[["home_score", "away_score"]].notna().all(axis=1).sum())
+            if {"home_score", "away_score"}.issubset(matches.columns)
+            else len(matches)
+        )
+        clean_sheets = None
+        if {"home_score", "away_score"}.issubset(matches.columns):
+            scores = matches[["home_score", "away_score"]].apply(pd.to_numeric, errors="coerce")
+            played = scores.notna().all(axis=1)
+            if played.any():
+                clean_sheets = int((scores.loc[played, "away_score"] == 0).sum()) + int(
+                    (scores.loc[played, "home_score"] == 0).sum()
+                )
+        shots_total = self._numeric_total(team_metrics, "shots")
+        shot_conversion = (
+            round(goals / shots_total * 100, 1)
+            if goals is not None and shots_total
+            else None
+        )
         return json_safe(
             {
                 "year": year,
                 "coverage": self.coverage(year, len(matches)),
+                "knockout_summary": self._knockout_summary(matches),
+                "leaders": {
+                    "players": {
+                        "goals": self._rank(player_metrics, "goals"),
+                        "xg": self._rank(player_metrics, "xg"),
+                        "assists": self._rank(player_metrics, "assists"),
+                    },
+                    "teams": {
+                        "xg": self._rank(team_metrics, "xg"),
+                        "xg_difference": self._rank(team_metrics, "xg_difference"),
+                        "goals_for": self._rank(team_metrics, "goals_for"),
+                        "xga": self._rank(team_metrics, "xga"),
+                    },
+                },
                 "summary": {
+                    "finished": finished,
+                    "shots": shots_total,
+                    "xg": self._numeric_total(team_metrics, "xg"),
+                    "xg_per_match": (
+                        round(self._numeric_total(team_metrics, "xg") / len(matches), 2)
+                        if self._numeric_total(team_metrics, "xg") is not None and len(matches)
+                        else None
+                    ),
+                    "shot_conversion": shot_conversion,
+                    "clean_sheets": clean_sheets,
+                    "players": (
+                        int(player_metrics["player_name"].nunique())
+                        if "player_name" in player_metrics.columns
+                        else (len(player_metrics) or None)
+                    ),
                     "matches": len(matches),
                     "goals": goals,
                     "teams": len(teams),

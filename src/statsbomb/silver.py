@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import re
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,32 @@ from .config import SEASONS_BY_YEAR, WORLD_CUP_SEASONS
 
 BRONZE_BASE_PATH = Path("data/bronze/statsbomb/world_cup")
 SILVER_BASE_PATH = Path("data/silver/world_cup")
+
+# StatsBomb suffixes women's national teams with " Women's" (sometimes
+# truncated to just " W" — e.g. "Zambia W", "Cameroon W" — presumably a
+# length limit on their side). The men's/women's team is the same national
+# side for display purposes (same flag, same country translation), so this
+# strips the suffix rather than showing "France Women's" in the UI. A few
+# names also differ from how the men's editions (and the frontend's
+# `countryMeta` translation dict) spell the same country — normalized here
+# so both genders resolve to the same display name/flag.
+_WOMENS_SUFFIX_RE = re.compile(r"\s*Women's$|\s+W$")
+_TEAM_NAME_ALIASES = {
+    "Korea Republic": "South Korea",
+    "China PR": "China",
+    "Republic of Ireland": "Ireland",
+}
+
+
+def _clean_team_name(value: Any) -> Any:
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return value
+    name = _WOMENS_SUFFIX_RE.sub("", str(value)).strip()
+    return _TEAM_NAME_ALIASES.get(name, name)
+
+
+def _clean_team_names(series: pd.Series) -> pd.Series:
+    return series.apply(_clean_team_name)
 
 
 def _read_parquet_if_exists(path: Path) -> pd.DataFrame:
@@ -65,6 +92,9 @@ def build_silver_matches(edition_year: int) -> pd.DataFrame:
     ]
     existing = [c for c in selected if c in matches.columns]
     silver = matches[existing].copy()
+    for column in ("home_team", "away_team"):
+        if column in silver.columns:
+            silver[column] = _clean_team_names(silver[column])
 
     output_path = SILVER_BASE_PATH / "matches" / f"edition_year={edition_year}.parquet"
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,6 +106,9 @@ def build_silver_lineups(edition_year: int) -> pd.DataFrame:
     lineups = _read_parquet_if_exists(BRONZE_BASE_PATH / str(edition_year) / "lineups.parquet")
     if lineups.empty:
         return pd.DataFrame()
+    if "team_name" in lineups.columns:
+        lineups = lineups.copy()
+        lineups["team_name"] = _clean_team_names(lineups["team_name"])
 
     output_path = SILVER_BASE_PATH / "lineups" / f"edition_year={edition_year}.parquet"
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +131,7 @@ def build_silver_events(edition_year: int) -> pd.DataFrame:
     silver["second"] = _column_or_none(events, "second")
     silver["event_type"] = _column_or_none(events, "type")
     silver["team_id"] = _column_or_none(events, "team_id")
-    silver["team_name"] = _column_or_none(events, "team")
+    silver["team_name"] = _clean_team_names(_column_or_none(events, "team"))
     silver["player_id"] = _column_or_none(events, "player_id")
     silver["player_name"] = _column_or_none(events, "player")
     silver["position_name"] = _column_or_none(events, "position")
@@ -131,13 +164,16 @@ def build_silver_shots(edition_year: int) -> pd.DataFrame:
 
     match_columns = ["match_id", "match_date", "home_team", "away_team", "competition_stage"]
     existing_match_columns = [c for c in match_columns if c in matches.columns]
-    match_context = matches[existing_match_columns].drop_duplicates("match_id") if existing_match_columns else pd.DataFrame()
+    match_context = matches[existing_match_columns].drop_duplicates("match_id").copy() if existing_match_columns else pd.DataFrame()
+    for column in ("home_team", "away_team"):
+        if column in match_context.columns:
+            match_context[column] = _clean_team_names(match_context[column])
     silver = shots.merge(match_context, on="match_id", how="left") if not match_context.empty else shots
 
     silver["shot_id"] = _column_or_none(silver, "id")
     silver["edition_year"] = edition_year
     silver["team_id"] = _column_or_none(silver, "team_id")
-    silver["team_name"] = _column_or_none(silver, "team")
+    silver["team_name"] = _clean_team_names(_column_or_none(silver, "team"))
     silver["player_id"] = _column_or_none(silver, "player_id")
     silver["player_name"] = _column_or_none(silver, "player")
     silver["x"] = _column_or_none(silver, "location").apply(lambda v: _get_list_value(v, 0))
@@ -165,6 +201,8 @@ def build_silver_players(edition_year: int) -> pd.DataFrame:
     selected = ["player_id", "player_name", "player_nickname", "team_name", "jersey_number", "country", "positions"]
     existing = [c for c in selected if c in lineups.columns]
     players = lineups[existing].copy()
+    if "team_name" in players.columns:
+        players["team_name"] = _clean_team_names(players["team_name"])
     players["edition_year"] = edition_year
     if "player_nickname" not in players.columns:
         players["player_nickname"] = None
