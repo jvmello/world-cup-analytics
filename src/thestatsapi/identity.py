@@ -10,6 +10,7 @@ times gold is rebuilt from bronze. See specs/018-internal-ids/ for the design.
 from __future__ import annotations
 
 import csv
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -17,6 +18,14 @@ from typing import Any, Iterable
 
 SOURCE = "thestatsapi"
 DEFAULT_SCHEDULE_CSV = Path("docs/world_cup_2026_official_schedule.csv")
+
+# Matches "Group H Winner" / "Group J Runner-up" — the schedule's bracket-slot
+# placeholders before the knockout draw resolves. Deliberately doesn't cover
+# "Group A/B/C/D 3rd Place" (depends on which 8 of 12 third-place teams
+# qualify — that resolution already lives in
+# TheStatsApiBronzeService.knockout_state, out of scope for this fallback) or
+# "Match 74 Winner" (round of 16+, needs another match already resolved).
+_GROUP_SLOT_RE = re.compile(r"^Group ([A-Za-z])\s+(Winner|Runner-up)$")
 
 
 @dataclass(frozen=True)
@@ -307,24 +316,52 @@ def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]
     — validated as a unique key across the 104 official 2026 matches (see
     specs/018-internal-ids/) — tolerating +/-1 day to absorb the UTC/local
     calendar-day boundary. Only matches with exactly one candidate are
-    stamped; ambiguous/unmatched ones are left out of the map (and out of
-    core.matches.match_key) for manual review instead of a guess.
+    stamped; ambiguous/unmatched ones fall through to the next strategy
+    below instead of a guess.
 
-    Matches with no venue in bronze (an incomplete match_detail bundle —
-    e.g. the Final before its bundle was fully fetched) fall back to
-    matching by stage name alone: "Final" and "Third Place" only happen
-    once in the whole tournament, so no date/venue is needed to place them.
-    Earlier knockout rounds share a stage across several matches and
-    correctly stay unresolved here rather than guess.
+    Two fallbacks for matches with no venue in bronze (an incomplete
+    match_detail bundle):
+    1. Stage name alone: "Final"/"Third Place" only happen once in the
+       whole tournament, no date/venue needed.
+    2. Bracket-slot placeholders ("Group H Winner", "Group J Runner-up")
+       resolved against core.matches' own group.standings — works for any
+       stage as long as both sides are single-group Winner/Runner-up slots
+       (not "3rd place", which depends on which 8 of 12 qualify, nor
+       "Match N Winner", which needs another match already resolved).
+
+    Already-claimed official_match_numbers (from a prior build, or claimed
+    earlier in this same pass) are never reused — a genuine ambiguity stays
+    unresolved rather than colliding with core.matches.match_key's UNIQUE
+    constraint.
     """
     cur.execute(
-        "SELECT official_match_number, match_date, venue_name, stage FROM core.official_schedule WHERE edition_year = %s",
+        "SELECT official_match_number, match_date, venue_name, stage, team_a, team_b "
+        "FROM core.official_schedule WHERE edition_year = %s",
         (year,),
     )
     schedule = cur.fetchall()
 
+    cur.execute(
+        "SELECT official_match_number FROM core.matches WHERE edition_year = %s AND official_match_number IS NOT NULL",
+        (year,),
+    )
+    claimed = {row[0] for row in cur.fetchall()}
+
+    standings_by_slot = {
+        (str(row.get("group_name") or "").strip().upper(), int(row["position"])): row.get("team_name")
+        for row in build.standings
+        if row.get("group_name") and row.get("position")
+    }
+
     match_key_map: dict[str, str] = {}
     updates: list[tuple[int, str, int]] = []
+
+    def claim(match_id: str, internal_id: int, number: int) -> None:
+        match_key = f"{year}-{number}"
+        match_key_map[match_id] = match_key
+        updates.append((internal_id, match_key, number))
+        claimed.add(number)
+
     unresolved: list[tuple[dict[str, Any], str, int]] = []
     for row in build.matches:
         match_id = row.get("match_id")
@@ -336,8 +373,9 @@ def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]
         candidates = (
             [
                 number
-                for number, sched_date, sched_venue, _stage in schedule
-                if sched_date is not None
+                for number, sched_date, sched_venue, _stage, _a, _b in schedule
+                if number not in claimed
+                and sched_date is not None
                 and (sched_venue or "").strip().casefold() == venue
                 and abs((sched_date - local_date).days) <= 1
             ]
@@ -345,24 +383,40 @@ def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]
             else []
         )
         if len(candidates) == 1:
-            match_key = f"{year}-{candidates[0]}"
-            match_key_map[match_id] = match_key
-            updates.append((internal_id, match_key, candidates[0]))
+            claim(match_id, internal_id, candidates[0])
         else:
             unresolved.append((row, match_id, internal_id))
 
+    still_unresolved = []
     for row, match_id, internal_id in unresolved:
         stage = (row.get("stage") or "").strip().casefold()
-        if not stage:
-            continue
         candidates = [
-            number for number, _date, _venue, sched_stage in schedule
-            if (sched_stage or "").strip().casefold() == stage
+            number for number, _date, _venue, sched_stage, _a, _b in schedule
+            if number not in claimed and stage and (sched_stage or "").strip().casefold() == stage
         ]
         if len(candidates) == 1:
-            match_key = f"{year}-{candidates[0]}"
-            match_key_map[match_id] = match_key
-            updates.append((internal_id, match_key, candidates[0]))
+            claim(match_id, internal_id, candidates[0])
+        else:
+            still_unresolved.append((row, match_id, internal_id))
+
+    for row, match_id, internal_id in still_unresolved:
+        home = (row.get("home_team_name") or "").strip().casefold()
+        away = (row.get("away_team_name") or "").strip().casefold()
+        if not home or not away:
+            continue
+        candidates = []
+        for number, _date, _venue, _stage, team_a, team_b in schedule:
+            if number in claimed:
+                continue
+            resolved_a = _resolve_group_slot(team_a, standings_by_slot)
+            resolved_b = _resolve_group_slot(team_b, standings_by_slot)
+            if resolved_a is None or resolved_b is None:
+                continue
+            pair = {resolved_a.strip().casefold(), resolved_b.strip().casefold()}
+            if pair == {home, away}:
+                candidates.append(number)
+        if len(candidates) == 1:
+            claim(match_id, internal_id, candidates[0])
 
     if updates:
         import psycopg2.extras
@@ -389,3 +443,14 @@ def _parse_utc_date(value: Any) -> date | None:
         return date.fromisoformat(text[:10])
     except ValueError:
         return None
+
+
+def _resolve_group_slot(placeholder: Any, standings_by_slot: dict[tuple[str, int], str | None]) -> str | None:
+    if not placeholder:
+        return None
+    match = _GROUP_SLOT_RE.match(str(placeholder).strip())
+    if not match:
+        return None
+    group, kind = match.group(1).upper(), match.group(2)
+    position = 1 if kind == "Winner" else 2
+    return standings_by_slot.get((group, position))
