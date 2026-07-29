@@ -53,6 +53,24 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   quando o venue falta, válido só quando a fase ocorre uma única vez no
   campeonato ("Final", "Terceiro lugar") — sem isso o link dessa partida
   caía pro id interno bruto (`/2026/matches/50`) em vez do número oficial.
+- Última partida sem `match_key` (oitavas Espanha x Áustria, mesmo problema
+  de `venue` ausente no bronze, mas numa fase com várias partidas — o
+  fallback por fase sozinho não desambigua) resolvida com um terceiro
+  fallback: casar os placeholders de vaga do chaveamento
+  ("Group H Winner"/"Group J Runner-up") do calendário oficial contra a
+  classificação de grupo já calculada (`gold.standings`) — sem precisar de
+  nenhum dado novo, já que Espanha (1º do grupo H) x Áustria (2º do grupo J)
+  bate exatamente com a partida 84 do calendário. Não cobre "Group X/Y/Z 3º
+  lugar" (depende de qual dos 12 terceiros se classifica) nem "Vencedor da
+  partida N" (rodadas posteriores, dependem de outra partida já resolvida).
+  **Bug pego na validação, corrigido antes de fechar**: a primeira versão
+  desse fallback reconsultava candidatos pra **todas** as partidas a cada
+  build, inclusive as já resolvidas — como o próprio número de uma partida
+  já resolvida entra na lista de "números já usados", ela ficava sem
+  candidato pra si mesma e o build inteiro regredia (chegou a zerar
+  `match_key` de 103 das 104 partidas numa rodada intermediária). Corrigido
+  pulando partidas que já têm `match_key` de um build anterior antes de
+  entrar em qualquer busca de candidato.
 
 ### Corrigido
 - "Quem avançou" chamava de "avançou" a vitória na disputa de 3º lugar e (quando

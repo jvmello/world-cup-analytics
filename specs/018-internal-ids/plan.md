@@ -72,6 +72,25 @@ bronze JSON (TheStatsAPI, ids brutos)
    com testes + browser (clique no card de partida agora produz
    `/2026/matches/<n>`, deep-link de `/2026/matches/104` carrega Argentina x
    Espanha).
+10. **Terceiro fallback de `match_key` (bracket-slot) — última partida sem
+    `match_key` fechada**. A oitavas Espanha x Áustria tinha o mesmo problema
+    de `venue` ausente, mas numa fase com várias partidas (o fallback por
+    fase do item 9 não desambigua sozinho). Resolvido sem nenhum dado novo:
+    os placeholders de vaga do calendário oficial ("Group H Winner"/"Group J
+    Runner-up") batem contra `gold.standings` já calculado (Espanha 1º do
+    grupo H, Áustria 2º do grupo J → partida 84). **Bug de regressão real
+    pego antes de fechar**: a implementação inicial reprocessava até as
+    partidas já resolvidas em builds anteriores, e como o próprio número de
+    cada uma já estava no conjunto de "números reivindicados", cada partida
+    "competia" consigo mesma e perdia o `match_key` — uma rodada
+    intermediária chegou a zerar 103 das 104 partidas (visível no app: o
+    card "Disputa de 3º lugar" linkava para `/2026/matches/65`, o id interno,
+    em vez de `/2026/matches/103`). Corrigido pulando partidas já resolvidas
+    antes de qualquer busca de candidato — validado com uma segunda rodada
+    completa: `without_match_key=0`, zero `match_key` duplicado, 150 testes
+    passando, e navegação em browser confirmando `/2026/matches/1`, `/104`
+    e `/84` corretos, e o clique no card "Disputa de 3º lugar" produzindo
+    `/2026/matches/103`.
 
 ## Pendências conhecidas (não bloqueiam o que foi pedido, mas ficam registradas)
 

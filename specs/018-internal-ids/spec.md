@@ -88,6 +88,31 @@ quando exatamente 1 linha do calendário tem aquela fase no torneio inteiro
 ("Final", "Terceiro lugar"; fases com várias partidas, como oitavas de
 final, ficam ambíguas e corretamente continuam sem `match_key`).
 
+Um terceiro fallback cobre fases com várias partidas: parsear os
+placeholders de vaga do chaveamento no calendário oficial ("Group H
+Winner", "Group J Runner-up" — regex `_GROUP_SLOT_RE`), resolvê-los contra
+`gold.standings` (posição 1 = 1º colocado, 2 = 2º) e comparar o par de
+nomes resolvido contra os times reais da partida. Caso real: Espanha (1º
+do grupo H) x Áustria (2º do grupo J) bate com a partida 84 sem precisar de
+`venue` nem de nome de fase único. Não cobre "Group X/Y/Z 3º lugar"
+(depende de qual dos 12 terceiros colocados se classifica — essa lógica já
+existe em `TheStatsApiBronzeService.knockout_state`, fora de escopo aqui)
+nem "Vencedor da partida N" (rodadas posteriores, precisam de outra partida
+já resolvida). Os três fallbacks compartilham um conjunto `claimed` de
+números já atribuídos (de builds anteriores ou reivindicados mais cedo no
+mesmo build) para nunca reusar um número — evita colisão com a constraint
+`UNIQUE` de `core.matches.match_key`.
+
+**Bug de regressão pego na validação, antes de fechar**: a primeira versão
+deste terceiro fallback reconsultava candidatos para **todas** as partidas
+a cada build, inclusive as já resolvidas em builds anteriores — como o
+próprio número de uma partida já resolvida está em `claimed`, ela ficava
+sem candidato pra si mesma, "perdendo" o `match_key` que já tinha (chegou a
+zerar 103 das 104 partidas numa rodada intermediária). Corrigido pulando,
+logo no início da função, qualquer partida cujo `internal_id` já tenha
+`match_key` gravado em `core.matches` de um build anterior — reaproveita o
+valor existente sem entrar em nenhuma busca de candidato.
+
 ### Pipeline (`src/thestatsapi/identity.py` + `src/thestatsapi/serving.py`)
 
 `identity.resolve_identity_from_build(cur, year, build)` roda **antes** de

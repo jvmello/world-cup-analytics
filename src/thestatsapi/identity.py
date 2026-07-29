@@ -347,6 +347,16 @@ def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]
     )
     claimed = {row[0] for row in cur.fetchall()}
 
+    # A match already resolved in a prior build keeps its match_key untouched —
+    # it must NOT re-enter the candidate search below, since its own number is
+    # (correctly) already in `claimed`, which would make it find zero
+    # candidates for itself and look unresolved.
+    cur.execute(
+        "SELECT id, match_key FROM core.matches WHERE edition_year = %s AND match_key IS NOT NULL",
+        (year,),
+    )
+    already_resolved = dict(cur.fetchall())
+
     standings_by_slot = {
         (str(row.get("group_name") or "").strip().upper(), int(row["position"])): row.get("team_name")
         for row in build.standings
@@ -367,6 +377,9 @@ def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]
         match_id = row.get("match_id")
         internal_id = match_map.get(match_id)
         if not match_id or internal_id is None:
+            continue
+        if internal_id in already_resolved:
+            match_key_map[match_id] = already_resolved[internal_id]
             continue
         venue = (row.get("venue_name") or "").strip().casefold()
         local_date = _parse_utc_date(row.get("match_date"))
