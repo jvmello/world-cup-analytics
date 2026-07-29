@@ -35,7 +35,7 @@ def _read_years(path: Path, column: str) -> set[int]:
     }
 
 
-def discover_editions(data_root: Path) -> list[int]:
+def discover_editions(data_root: Path, *, gold_payloads: Any | None = None) -> list[int]:
     years: set[int] = set()
     years |= _read_years(
         data_root
@@ -66,14 +66,29 @@ def discover_editions(data_root: Path) -> list[int]:
             for path in thestatsapi_root.iterdir()
             if path.is_dir() and path.name.isdigit()
         }
+    if gold_payloads is not None:
+        years |= {int(row["edition_year"]) for row in gold_payloads.known_editions()}
     return sorted(years, reverse=True)
 
 
-def edition_catalog(data_root: Path) -> dict[str, Any]:
+def _competition_labels(gold_payloads: Any | None) -> dict[int, str]:
+    if gold_payloads is None:
+        return {}
+    labels: dict[int, str] = {}
+    for row in gold_payloads.known_editions():
+        summary = row.get("summary") or {}
+        label = summary.get("competition_label") if isinstance(summary, dict) else None
+        if label:
+            labels[int(row["edition_year"])] = label
+    return labels
+
+
+def edition_catalog(data_root: Path, *, gold_payload_repository: Any | None = None) -> dict[str, Any]:
     editions = []
     fifa_root = data_root / "silver/fifa_pdf/world_cup"
     thestatsapi_root = data_root / "bronze/thestatsapi/world_cup"
-    for year in discover_editions(data_root):
+    competition_labels = _competition_labels(gold_payload_repository)
+    for year in discover_editions(data_root, gold_payloads=gold_payload_repository):
         fifa_files = list((fifa_root / str(year)).glob("*.csv"))
         is_fifa = bool(fifa_files)
         has_thestatsapi = any(
@@ -133,6 +148,7 @@ def edition_catalog(data_root: Path) -> dict[str, Any]:
                     if is_fifa
                     else "event"
                 ),
+                "competition_label": competition_labels.get(year, "Copa do Mundo"),
                 "capabilities": capabilities,
                 "menus": menus,
             }

@@ -7,6 +7,37 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
 ## Não lançado
 
 ### Adicionado
+- Três novas edições via StatsBomb open data: 2019 (Copa do Mundo Feminina,
+  França), 2022 (Copa do Mundo, Catar) e 2023 (Copa do Mundo Feminina,
+  Austrália/Nova Zelândia) — pacote novo `src/statsbomb/` (bronze/silver em
+  parquet, gold no mesmo Postgres `gold`/`core` da TheStatsAPI, resolvido
+  pela mesma `identity.py` generalizada com `source="statsbomb"`).
+  `gold.api_payloads` fica vazio de propósito pra essas edições — em vez de
+  replicar o formato rico de payload do 2026 (radar/percentis/narrativa,
+  sem equivalente nos dados abertos), `webapp/data_service.py` passou a
+  ler o substrato Postgres através do mesmo caminho de frames genérico que
+  já servia as 7 edições StatsBomb antigas (1958-2018) via parquet —
+  `_gold_cutover_active(year)` virou dinâmico (checa se `gold.api_payloads`
+  tem linhas) em vez de fixo em `year == 2026`. Calendário oficial FIFA por
+  edição (`docs/world_cup_{2019,2022,2023}_official_schedule.csv`) gerado a
+  partir dos próprios dados extraídos (data/estádio/times reais, ordem
+  cronológica = numeração oficial), cross-checado contra rsssf.org antes de
+  virar CSV — match_key resolvido pra 100% das partidas de 2022/2023 e
+  50/52 de 2019. Seletor de edição reabilitado (estava com `disabled` fixo
+  no HTML desde quando só 2026 tinha dado por trás — 2026 continua sendo o
+  default); cada edição ganhou paleta própria e um selo "Copa do Mundo
+  Feminina" quando aplicável; atribuição StatsBomb Open Data visível no
+  rodapé e na página Sobre pras 3 edições novas (licença: uso não
+  comercial). Bronze bruto mantido em disco (ponto de rollback). Dois bugs
+  reais achados rodando a ingestão de verdade contra os dados de 2023: `pd
+  .NA`/`NaN` é truthy em Python (`x or y` mantinha o NaN em vez de cair pro
+  fallback, virando a string literal `"nan"` em `group_name`) e um jogo de
+  mata-mata processado fora de ordem cronológica sobrescrevia o grupo real
+  de um time pelo do adversário do mata-mata (Noruega/Inglaterra apareciam
+  no grupo errado). `src/gold_schema.py` extraído de
+  `src/thestatsapi/serving.py` (schema/staging/swap 100% agnóstico de
+  fonte) pra ser compartilhado pelas duas fontes. Ver
+  `specs/019-statsbomb-multi-edition/`.
 - Identidade interna própria do projeto, independente do TheStatsAPI — schema
   `core` novo (`teams`, `players`, `matches`, `external_ids`,
   `official_schedule`), migrações `002_core_identity_schema.sql`/

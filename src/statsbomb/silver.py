@@ -1,0 +1,215 @@
+"""Bronze parquet -> silver parquet, per edition. Normalizes StatsBomb's raw
+event/lineup shape into flatter tables `src/statsbomb/serving.py` builds the
+gold substrate from. Kept as parquet (not Postgres) — this is staging, same
+role bronze JSON plays for `thestatsapi`.
+
+Fixes a real bug from the old `build_silver_world_cup.py`: it called
+`ast.literal_eval` without ever importing `ast` (would raise `NameError` the
+moment a `location`-style column arrived as a string instead of a native
+list/array — silently never hit before because it only ever ran against
+data where pandas had already deserialized those columns).
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from .config import SEASONS_BY_YEAR, WORLD_CUP_SEASONS
+
+BRONZE_BASE_PATH = Path("data/bronze/statsbomb/world_cup")
+SILVER_BASE_PATH = Path("data/silver/world_cup")
+
+
+def _read_parquet_if_exists(path: Path) -> pd.DataFrame:
+    return pd.read_parquet(path) if path.exists() else pd.DataFrame()
+
+
+def _column_or_none(df: pd.DataFrame, column: str) -> pd.Series:
+    return df[column] if column in df.columns else pd.Series([None] * len(df), index=df.index)
+
+
+def _get_list_value(value: Any, index: int) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, float) and pd.isna(value):
+        return None
+    if isinstance(value, str):
+        try:
+            value = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            return None
+    if isinstance(value, (list, tuple, np.ndarray)) and len(value) > index:
+        item = value[index]
+        return None if item is None else float(item)
+    return None
+
+
+def build_silver_matches(edition_year: int) -> pd.DataFrame:
+    matches = _read_parquet_if_exists(BRONZE_BASE_PATH / str(edition_year) / "matches.parquet")
+    if matches.empty:
+        return pd.DataFrame()
+
+    selected = [
+        "match_id", "edition_year", "competition_id", "season_id",
+        "match_date", "kick_off", "match_week", "competition_stage",
+        "home_team_id", "home_team", "home_team_group",
+        "away_team_id", "away_team", "away_team_group",
+        "home_score", "away_score", "match_status",
+        "stadium", "stadium_country_name", "referee",
+    ]
+    existing = [c for c in selected if c in matches.columns]
+    silver = matches[existing].copy()
+
+    output_path = SILVER_BASE_PATH / "matches" / f"edition_year={edition_year}.parquet"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    silver.to_parquet(output_path, index=False)
+    return silver
+
+
+def build_silver_lineups(edition_year: int) -> pd.DataFrame:
+    lineups = _read_parquet_if_exists(BRONZE_BASE_PATH / str(edition_year) / "lineups.parquet")
+    if lineups.empty:
+        return pd.DataFrame()
+
+    output_path = SILVER_BASE_PATH / "lineups" / f"edition_year={edition_year}.parquet"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    lineups.to_parquet(output_path, index=False)
+    return lineups
+
+
+def build_silver_events(edition_year: int) -> pd.DataFrame:
+    events = _read_parquet_if_exists(BRONZE_BASE_PATH / str(edition_year) / "events.parquet")
+    if events.empty:
+        return pd.DataFrame()
+
+    silver = pd.DataFrame()
+    silver["event_id"] = _column_or_none(events, "id")
+    silver["match_id"] = _column_or_none(events, "match_id")
+    silver["edition_year"] = edition_year
+    silver["event_index"] = _column_or_none(events, "index")
+    silver["period"] = _column_or_none(events, "period")
+    silver["minute"] = _column_or_none(events, "minute")
+    silver["second"] = _column_or_none(events, "second")
+    silver["event_type"] = _column_or_none(events, "type")
+    silver["team_id"] = _column_or_none(events, "team_id")
+    silver["team_name"] = _column_or_none(events, "team")
+    silver["player_id"] = _column_or_none(events, "player_id")
+    silver["player_name"] = _column_or_none(events, "player")
+    silver["position_name"] = _column_or_none(events, "position")
+    silver["play_pattern"] = _column_or_none(events, "play_pattern")
+    silver["pass_goal_assist"] = _column_or_none(events, "pass_goal_assist")
+    silver["pass_shot_assist"] = _column_or_none(events, "pass_shot_assist")
+    silver["pass_recipient_id"] = _column_or_none(events, "pass_recipient_id")
+    silver["foul_committed_card"] = _column_or_none(events, "foul_committed_card")
+    silver["bad_behaviour_card"] = _column_or_none(events, "bad_behaviour_card")
+    silver["substitution_replacement_id"] = _column_or_none(events, "substitution_replacement_id")
+    silver["x"] = _column_or_none(events, "location").apply(lambda v: _get_list_value(v, 0))
+    silver["y"] = _column_or_none(events, "location").apply(lambda v: _get_list_value(v, 1))
+
+    output_path = SILVER_BASE_PATH / "events" / f"edition_year={edition_year}.parquet"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    silver.to_parquet(output_path, index=False)
+    return silver
+
+
+def build_silver_shots(edition_year: int) -> pd.DataFrame:
+    events = _read_parquet_if_exists(BRONZE_BASE_PATH / str(edition_year) / "events.parquet")
+    matches = _read_parquet_if_exists(BRONZE_BASE_PATH / str(edition_year) / "matches.parquet")
+    frames = _read_parquet_if_exists(BRONZE_BASE_PATH / str(edition_year) / "frames_360.parquet")
+    if events.empty or "type" not in events.columns:
+        return pd.DataFrame()
+
+    shots = events[events["type"] == "Shot"].copy()
+    if shots.empty:
+        return pd.DataFrame()
+
+    match_columns = ["match_id", "match_date", "home_team", "away_team", "competition_stage"]
+    existing_match_columns = [c for c in match_columns if c in matches.columns]
+    match_context = matches[existing_match_columns].drop_duplicates("match_id") if existing_match_columns else pd.DataFrame()
+    silver = shots.merge(match_context, on="match_id", how="left") if not match_context.empty else shots
+
+    silver["shot_id"] = _column_or_none(silver, "id")
+    silver["edition_year"] = edition_year
+    silver["team_id"] = _column_or_none(silver, "team_id")
+    silver["team_name"] = _column_or_none(silver, "team")
+    silver["player_id"] = _column_or_none(silver, "player_id")
+    silver["player_name"] = _column_or_none(silver, "player")
+    silver["x"] = _column_or_none(silver, "location").apply(lambda v: _get_list_value(v, 0))
+    silver["y"] = _column_or_none(silver, "location").apply(lambda v: _get_list_value(v, 1))
+    silver["statsbomb_xg"] = _column_or_none(silver, "shot_statsbomb_xg")
+    silver["shot_outcome"] = _column_or_none(silver, "shot_outcome")
+    silver["body_part"] = _column_or_none(silver, "shot_body_part")
+    silver["shot_type"] = _column_or_none(silver, "shot_type")
+    silver["is_goal"] = silver["shot_outcome"].astype(str).str.lower().eq("goal")
+    silver["is_on_target"] = silver["shot_outcome"].astype(str).isin(["Goal", "Saved", "Saved to Post"])
+    silver["is_penalty"] = _column_or_none(silver, "shot_type").astype(str).str.lower().eq("penalty")
+    silver["has_360"] = not frames.empty
+
+    output_path = SILVER_BASE_PATH / "shots" / f"edition_year={edition_year}.parquet"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    silver.to_parquet(output_path, index=False)
+    return silver
+
+
+def build_silver_players(edition_year: int) -> pd.DataFrame:
+    lineups = _read_parquet_if_exists(BRONZE_BASE_PATH / str(edition_year) / "lineups.parquet")
+    if lineups.empty:
+        return pd.DataFrame()
+
+    selected = ["player_id", "player_name", "player_nickname", "team_name", "jersey_number", "country", "positions"]
+    existing = [c for c in selected if c in lineups.columns]
+    players = lineups[existing].copy()
+    players["edition_year"] = edition_year
+    if "player_nickname" not in players.columns:
+        players["player_nickname"] = None
+    players["player_full_name"] = players["player_name"]
+    players["player_display_name"] = players["player_nickname"].where(
+        players["player_nickname"].notna() & players["player_nickname"].astype(str).str.strip().ne(""),
+        players["player_full_name"],
+    )
+    players = players.drop_duplicates(subset=["edition_year", "player_id", "team_name"])
+
+    output_path = SILVER_BASE_PATH / "players" / f"edition_year={edition_year}.parquet"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    players.to_parquet(output_path, index=False)
+    return players
+
+
+def build_edition(edition_year: int) -> dict[str, int]:
+    matches = build_silver_matches(edition_year)
+    events = build_silver_events(edition_year)
+    shots = build_silver_shots(edition_year)
+    lineups = build_silver_lineups(edition_year)
+    players = build_silver_players(edition_year)
+    counts = {
+        "matches": len(matches), "events": len(events), "shots": len(shots),
+        "lineups": len(lineups), "players": len(players),
+    }
+    print(f"[statsbomb.silver] {edition_year}: {counts}")
+    return counts
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build StatsBomb World Cup silver parquet from bronze.")
+    parser.add_argument("--year", type=int, default=None, help="Build a single edition. Default: every configured season.")
+    args = parser.parse_args(argv)
+
+    if args.year is not None:
+        if args.year not in SEASONS_BY_YEAR:
+            raise SystemExit(f"No StatsBomb season configured for edition {args.year}")
+        build_edition(args.year)
+        return 0
+
+    for season in WORLD_CUP_SEASONS:
+        build_edition(season.edition_year)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

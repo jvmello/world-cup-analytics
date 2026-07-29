@@ -1,0 +1,621 @@
+"""Silver parquet -> Postgres `gold`/`core` substrate, one edition at a time.
+
+Mirrors `thestatsapi.serving`'s shape (`GoldServingBuild` with the same
+`TABLE_COLUMNS`), but maps StatsBomb's event-level data instead of
+TheStatsAPI's already-curated analytics. Structural parity, not analytical
+parity: fields TheStatsAPI computes that have no StatsBomb equivalent in the
+free open-data tier (rating, impact_score, xa, resolved_position, radar,
+benchmarks) are left NULL/empty rather than approximated.
+
+No `api_payloads` are generated here (`GoldServingBuild.api_payloads` stays
+empty and no factory is passed to `replace_year`) — `DataService`'s dynamic
+`_gold_cutover_active` check only activates the pre-computed-JSON fast path
+when `gold.api_payloads` actually has rows for an edition, so these editions
+naturally fall through to the existing frame-based rendering path (extended
+in `webapp/data_service.py` to also read the Postgres substrate this module
+writes, alongside the older all-parquet 1958-2018 tables). Replicating the
+full 2026 payload system would mean re-deriving radar/percentile/narrative
+machinery TheStatsAPI's curated data was built for — not worth it for a
+structural read of open event data.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from gold_schema import GoldServingBuild, GoldServingRepository, GOLD_TABLES
+from webapp.kit_colors import kits_for
+from webapp.thestatsapi_service import number
+
+from .config import SEASONS_BY_YEAR, StatsBombSeason, WORLD_CUP_SEASONS
+
+SILVER_BASE_PATH = Path("data/silver/world_cup")
+
+# StatsBomb's 2023 Women's World Cup matches carry `home_team_group`/
+# `away_team_group` as null for every row (columns exist, values don't) —
+# unlike 2019/2022, which populate them. Sourced from rsssf.org/tablesw/
+# wwc2023f.html (fetched and cross-checked against the full 64-match list
+# during this build), not memory — real-world group draws aren't derivable
+# from the match data itself.
+_GROUP_FALLBACK: dict[int, dict[str, str]] = {
+    2023: {
+        "New Zealand": "A", "Norway": "A", "Philippines": "A", "Switzerland": "A",
+        "Australia": "B", "Ireland": "B", "Nigeria": "B", "Canada": "B",
+        "Spain": "C", "Costa Rica": "C", "Zambia": "C", "Japan": "C",
+        "England": "D", "Haiti": "D", "Denmark": "D", "China": "D",
+        "United States": "E", "Vietnam": "E", "Netherlands": "E", "Portugal": "E",
+        "France": "F", "Jamaica": "F", "Brazil": "F", "Panama": "F",
+        "Italy": "G", "Argentina": "G", "South Africa": "G", "Sweden": "G",
+        "Germany": "H", "Morocco": "H", "South Korea": "H", "Colombia": "H",
+    },
+}
+
+
+def _read_silver(edition_year: int, table: str) -> pd.DataFrame:
+    path = SILVER_BASE_PATH / table / f"edition_year={edition_year}.parquet"
+    return pd.read_parquet(path) if path.exists() else pd.DataFrame()
+
+
+def _clean(value: Any) -> Any:
+    """`pd.notna` guard for values pulled off a pandas row — plain truthiness is
+    wrong here because a missing float column reads back as `float('nan')`,
+    which is truthy in Python (only `0.0` is falsy), so `x or y` silently
+    keeps the NaN instead of falling through to `y`.
+    """
+    return value if pd.notna(value) else None
+
+
+def _group_name(edition_year: int, team_name: Any, raw_group: Any) -> Any:
+    raw_group = _clean(raw_group)
+    if raw_group:
+        return raw_group
+    fallback = _GROUP_FALLBACK.get(edition_year)
+    if not fallback or not team_name:
+        return None
+    return fallback.get(str(team_name).replace(" Women's", "").strip())
+
+
+def _parse_clock(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        minutes, seconds = str(value).split(":")[:2]
+        return int(minutes) + int(seconds) / 60
+    except (ValueError, AttributeError):
+        return None
+
+
+def _minutes_from_positions(positions: Any, match_end_minute: float) -> tuple[float, str | None]:
+    if positions is None or len(positions) == 0:
+        return 0.0, None
+    total = 0.0
+    first_position = None
+    for stint in positions:
+        if first_position is None:
+            first_position = stint.get("position")
+        start = _parse_clock(stint.get("from"))
+        end = _parse_clock(stint.get("to"))
+        if end is None:
+            end = match_end_minute
+        if start is not None and end is not None and end > start:
+            total += end - start
+    return round(total, 1), first_position
+
+
+def _match_end_minutes(events: pd.DataFrame) -> dict[str, float]:
+    if events.empty or "minute" not in events.columns:
+        return {}
+    grouped = events.groupby("match_id")["minute"].max()
+    return {str(match_id): float(minute) + 1 for match_id, minute in grouped.items()}
+
+
+def _match_context(edition_year: int, matches: pd.DataFrame) -> dict[str, dict[str, Any]]:
+    context: dict[str, dict[str, Any]] = {}
+    for _, row in matches.iterrows():
+        match_id = str(row.get("match_id"))
+        group_name = _group_name(
+            edition_year, row.get("home_team"), row.get("home_team_group")
+        ) or _group_name(edition_year, row.get("away_team"), row.get("away_team_group"))
+        context[match_id] = {
+            "stage": row.get("competition_stage"),
+            "group_name": group_name,
+            "home_team_id": str(row["home_team_id"]) if pd.notna(row.get("home_team_id")) else None,
+            "away_team_id": str(row["away_team_id"]) if pd.notna(row.get("away_team_id")) else None,
+            "home_team_name": row.get("home_team"),
+            "away_team_name": row.get("away_team"),
+        }
+    return context
+
+
+def _team_id_for(context: dict[str, Any], team_name: Any) -> str | None:
+    if team_name == context.get("home_team_name"):
+        return context.get("home_team_id")
+    if team_name == context.get("away_team_name"):
+        return context.get("away_team_id")
+    return None
+
+
+def build_match_rows(
+    edition_year: int,
+    matches: pd.DataFrame,
+    shots: pd.DataFrame,
+) -> list[dict[str, Any]]:
+    if matches.empty:
+        return []
+
+    shot_agg = pd.DataFrame()
+    if not shots.empty:
+        shot_agg = shots.groupby(["match_id", "team_id"]).agg(
+            xg=("statsbomb_xg", "sum"),
+            shots=("shot_id", "count"),
+        ).reset_index()
+
+    def _team_shot_stats(match_id: Any, team_id: Any) -> tuple[float | None, int | None]:
+        if shot_agg.empty or team_id is None:
+            return None, None
+        selected = shot_agg[
+            (shot_agg["match_id"] == match_id) & (shot_agg["team_id"].astype(str) == str(team_id))
+        ]
+        if selected.empty:
+            return None, None
+        row = selected.iloc[0]
+        return number(row.get("xg")), number(row.get("shots"))
+
+    rows = []
+    for _, match in matches.iterrows():
+        match_id = match.get("match_id")
+        home_score = number(match.get("home_score"))
+        away_score = number(match.get("away_score"))
+        winner_name = None
+        decided_by = None
+        if home_score is not None and away_score is not None and home_score != away_score:
+            winner_name = match.get("home_team") if home_score > away_score else match.get("away_team")
+            decided_by = "regulation"
+
+        home_xg, home_shots = _team_shot_stats(match_id, match.get("home_team_id"))
+        away_xg, away_shots = _team_shot_stats(match_id, match.get("away_team_id"))
+
+        group_name = _group_name(
+            edition_year, match.get("home_team"), match.get("home_team_group")
+        ) or _group_name(edition_year, match.get("away_team"), match.get("away_team_group"))
+        kits = kits_for(
+            edition_year,
+            match.get("competition_stage"),
+            group_name,
+            match.get("home_team"),
+            match.get("away_team"),
+        )
+        match_date = match.get("match_date")
+        kick_off = match.get("kick_off")
+        match_datetime = f"{match_date}T{kick_off}" if match_date and kick_off else match_date
+
+        rows.append(
+            {
+                "edition_year": edition_year,
+                "match_id": str(match_id),
+                "match_date": match_datetime,
+                "stage": match.get("competition_stage"),
+                "group_name": group_name,
+                "status": "finished",
+                "venue_name": match.get("stadium"),
+                "venue_city": None,
+                "referee": match.get("referee"),
+                "home_team_id": str(match["home_team_id"]) if pd.notna(match.get("home_team_id")) else None,
+                "home_team_name": match.get("home_team"),
+                "away_team_id": str(match["away_team_id"]) if pd.notna(match.get("away_team_id")) else None,
+                "away_team_name": match.get("away_team"),
+                "home_score": home_score,
+                "away_score": away_score,
+                "penalty_home_score": None,
+                "penalty_away_score": None,
+                "winner_name": winner_name,
+                "decided_by": decided_by,
+                "home_xg": home_xg,
+                "away_xg": away_xg,
+                "home_shots": home_shots,
+                "away_shots": away_shots,
+                "detail": {
+                    "home_kit": (kits or {}).get(match.get("home_team")),
+                    "away_kit": (kits or {}).get(match.get("away_team")),
+                    "stadium_country": match.get("stadium_country_name"),
+                    "source": "statsbomb",
+                },
+            }
+        )
+    return rows
+
+
+def build_match_player_rows(
+    edition_year: int,
+    matches: pd.DataFrame,
+    lineups: pd.DataFrame,
+    events: pd.DataFrame,
+    shots: pd.DataFrame,
+) -> list[dict[str, Any]]:
+    if lineups.empty:
+        return []
+
+    context = _match_context(edition_year, matches)
+    match_end = _match_end_minutes(events)
+
+    # `player_id` reads back as float64 from events/shots (some rows have no
+    # player, e.g. tactical events — enough NaNs in the column to promote the
+    # whole dtype), but as int64 from lineups (always present there). Left
+    # unnormalized, `str(player_id)` produces "15623.0" on one side and
+    # "15623" on the other — every key lookup below would silently miss,
+    # zeroing out goals/assists/shots/xg for every player. `match_id` needs
+    # the same int() guard for a subtler reason: `grouped` below is a
+    # `groupby().agg()` result with *only* numeric columns, and
+    # `DataFrame.iterrows()` upcasts an entire row to one common dtype when
+    # its columns mix int64 and float64 — match_id (int64 on its own) comes
+    # out of `row["match_id"]` as `22943.0`, not `22943`, purely because
+    # goals/xg in the same row are floats. (Caught only by checking real
+    # aggregate values after a full Postgres build — every shape/row-count
+    # assertion still passes with every value silently zeroed.)
+    def _player_key(match_id: Any, player_id: Any) -> tuple[str, str] | None:
+        if pd.isna(player_id) or pd.isna(match_id):
+            return None
+        return (str(int(match_id)), str(int(player_id)))
+
+    goals_by_key: dict[tuple[str, str], int] = {}
+    shots_by_key: dict[tuple[str, str], int] = {}
+    xg_by_key: dict[tuple[str, str], float] = {}
+    if not shots.empty:
+        grouped = shots.groupby(["match_id", "player_id"]).agg(
+            goals=("is_goal", "sum"),
+            shots=("shot_id", "count"),
+            xg=("statsbomb_xg", "sum"),
+        ).reset_index()
+        for _, row in grouped.iterrows():
+            key = _player_key(row["match_id"], row["player_id"])
+            if key is None:
+                continue
+            goals_by_key[key] = int(row["goals"])
+            shots_by_key[key] = int(row["shots"])
+            xg_by_key[key] = float(row["xg"]) if pd.notna(row["xg"]) else 0.0
+
+    assists_by_key: dict[tuple[str, str], int] = {}
+    if not events.empty and "pass_goal_assist" in events.columns:
+        assist_events = events[events["pass_goal_assist"].fillna(False).astype(bool)]
+        for _, row in assist_events.iterrows():
+            key = _player_key(row["match_id"], row.get("player_id"))
+            if key is None:
+                continue
+            assists_by_key[key] = assists_by_key.get(key, 0) + 1
+
+    rows = []
+    for _, lineup in lineups.iterrows():
+        match_id = str(lineup.get("match_id"))
+        player_id = lineup.get("player_id")
+        if pd.isna(player_id):
+            continue
+        player_id = str(int(player_id))
+        ctx = context.get(match_id, {})
+        team_id = _team_id_for(ctx, lineup.get("team_name"))
+        end_minute = match_end.get(match_id, 90.0)
+        minutes_played, position = _minutes_from_positions(lineup.get("positions"), end_minute)
+        key = (match_id, player_id)
+
+        rows.append(
+            {
+                "edition_year": edition_year,
+                "match_id": match_id,
+                "player_id": player_id,
+                "team_id": team_id,
+                "team_name": lineup.get("team_name"),
+                "player_name": lineup.get("player_name"),
+                "position": position,
+                "resolved_position": None,
+                "benchmark_position": None,
+                "scope": "match",
+                "minutes_played": minutes_played,
+                "goals": goals_by_key.get(key, 0),
+                "assists": assists_by_key.get(key, 0),
+                "xg": round(xg_by_key.get(key, 0.0), 3),
+                "xa": None,
+                "shots": shots_by_key.get(key, 0),
+                "rating": None,
+                "impact_score": None,
+                "stats": {
+                    "jersey_number": number(lineup.get("jersey_number")),
+                    "player_nickname": lineup.get("player_nickname"),
+                },
+            }
+        )
+    return rows
+
+
+def build_match_shot_rows(edition_year: int, shots: pd.DataFrame) -> list[dict[str, Any]]:
+    if shots.empty:
+        return []
+    rows = []
+    for _, shot in shots.iterrows():
+        rows.append(
+            {
+                "edition_year": edition_year,
+                "match_id": str(shot.get("match_id")),
+                "shot_id": str(shot.get("shot_id")),
+                "team_id": str(shot["team_id"]) if pd.notna(shot.get("team_id")) else None,
+                "team_name": shot.get("team_name"),
+                "player_id": str(int(shot["player_id"])) if pd.notna(shot.get("player_id")) else None,
+                "player_name": shot.get("player_name"),
+                "minute": number(shot.get("minute")),
+                "x": number(shot.get("x")),
+                "y": number(shot.get("y")),
+                "xg": number(shot.get("statsbomb_xg")),
+                "body_part": shot.get("body_part"),
+                "shot_type": shot.get("shot_type"),
+                "shot_outcome": shot.get("shot_outcome"),
+                "is_goal": bool(shot.get("is_goal")),
+                "is_on_target": bool(shot.get("is_on_target")),
+                "is_penalty": bool(shot.get("is_penalty")),
+                "payload": {"has_360": bool(shot.get("has_360"))},
+            }
+        )
+    return rows
+
+
+def build_players_agg_rows(
+    edition_year: int,
+    match_player_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if not match_player_rows:
+        return []
+    frame = pd.DataFrame(match_player_rows)
+    grouped = frame.groupby("player_id", as_index=False).agg(
+        player_name=("player_name", "first"),
+        team_id=("team_id", "first"),
+        team_name=("team_name", "first"),
+        position=("position", "first"),
+        games=("match_id", "nunique"),
+        minutes_played=("minutes_played", "sum"),
+        goals=("goals", "sum"),
+        assists=("assists", "sum"),
+        xg=("xg", "sum"),
+        shots=("shots", "sum"),
+    )
+    rows = []
+    for _, row in grouped.iterrows():
+        rows.append(
+            {
+                "edition_year": edition_year,
+                "scope": "all",
+                "player_id": row["player_id"],
+                "player_name": row.get("player_name"),
+                "team_id": row.get("team_id"),
+                "team_name": row.get("team_name"),
+                "position": row.get("position"),
+                "resolved_position": None,
+                "benchmark_position": None,
+                "games": int(row.get("games") or 0),
+                "minutes_played": number(row.get("minutes_played")),
+                "goals": number(row.get("goals")),
+                "assists": number(row.get("assists")),
+                "xg": number(row.get("xg")),
+                "xa": None,
+                "shots": number(row.get("shots")),
+                "rating": None,
+                "impact_score": None,
+                "radar": [],
+                "radar_dimensions": {},
+                "benchmarks": {},
+                "stats": {},
+            }
+        )
+    return rows
+
+
+def build_teams_agg_rows(edition_year: int, match_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not match_rows:
+        return []
+    stats: dict[str, dict[str, Any]] = {}
+
+    def _touch(team_id: str, team_name: str) -> dict[str, Any]:
+        return stats.setdefault(
+            team_id,
+            {
+                "team_id": team_id,
+                "team_name": team_name,
+                "group_name": None,
+                "played": 0,
+                "wins": 0,
+                "draws": 0,
+                "losses": 0,
+                "points": 0,
+                "goals_for": 0,
+                "goals_against": 0,
+                "xg": 0.0,
+                "xga": 0.0,
+                "shots": 0,
+            },
+        )
+
+    for match in match_rows:
+        home_id, away_id = match.get("home_team_id"), match.get("away_team_id")
+        home_score, away_score = match.get("home_score"), match.get("away_score")
+        if home_id is None or away_id is None or home_score is None or away_score is None:
+            continue
+        home = _touch(home_id, match.get("home_team_name"))
+        away = _touch(away_id, match.get("away_team_name"))
+        # Only a Group Stage match guarantees both sides share a group — a knockout
+        # fixture's `group_name` (when set at all) reflects just the home side's
+        # historical group, and blindly applying it to both teams would overwrite a
+        # team's real group with its knockout opponent's whenever that match is
+        # processed before the team's own group-stage fixtures (row order isn't
+        # chronological — see the 2023 Norway/England-landed-in-Group-C bug this fixed).
+        if match.get("stage") == "Group Stage" and match.get("group_name"):
+            home["group_name"] = match["group_name"]
+            away["group_name"] = match["group_name"]
+        home["played"] += 1
+        away["played"] += 1
+        home["goals_for"] += home_score
+        home["goals_against"] += away_score
+        away["goals_for"] += away_score
+        away["goals_against"] += home_score
+        home["xg"] += match.get("home_xg") or 0.0
+        home["xga"] += match.get("away_xg") or 0.0
+        away["xg"] += match.get("away_xg") or 0.0
+        away["xga"] += match.get("home_xg") or 0.0
+        home["shots"] += match.get("home_shots") or 0
+        away["shots"] += match.get("away_shots") or 0
+        if home_score > away_score:
+            home["wins"] += 1
+            away["losses"] += 1
+            home["points"] += 3
+        elif away_score > home_score:
+            away["wins"] += 1
+            home["losses"] += 1
+            away["points"] += 3
+        else:
+            home["draws"] += 1
+            away["draws"] += 1
+            home["points"] += 1
+            away["points"] += 1
+
+    rows = []
+    for team_id, team in stats.items():
+        goal_difference = team["goals_for"] - team["goals_against"]
+        rows.append(
+            {
+                "edition_year": edition_year,
+                "team_id": team_id,
+                "team_name": team["team_name"],
+                "group_name": team["group_name"],
+                "played": team["played"],
+                "wins": team["wins"],
+                "draws": team["draws"],
+                "losses": team["losses"],
+                "points": team["points"],
+                "goals_for": team["goals_for"],
+                "goals_against": team["goals_against"],
+                "goal_difference": goal_difference,
+                "xg": round(team["xg"], 3),
+                "xga": round(team["xga"], 3),
+                "xg_difference": round(team["xg"] - team["xga"], 3),
+                "shots": team["shots"],
+                "stats": {},
+            }
+        )
+    return rows
+
+
+def build_standings_rows(edition_year: int, teams_agg_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_group: dict[str, list[dict[str, Any]]] = {}
+    for team in teams_agg_rows:
+        group_name = team.get("group_name")
+        if not group_name:
+            continue
+        by_group.setdefault(str(group_name), []).append(team)
+
+    rows = []
+    for group_name, teams in by_group.items():
+        ordered = sorted(
+            teams,
+            key=lambda t: (t["points"], t["goal_difference"], t["goals_for"]),
+            reverse=True,
+        )
+        for position, team in enumerate(ordered, start=1):
+            rows.append(
+                {
+                    "edition_year": edition_year,
+                    "group_name": group_name,
+                    "position": position,
+                    "team_id": team["team_id"],
+                    "team_name": team["team_name"],
+                    "played": team["played"],
+                    "wins": team["wins"],
+                    "draws": team["draws"],
+                    "losses": team["losses"],
+                    "points": team["points"],
+                    "goals_for": team["goals_for"],
+                    "goals_against": team["goals_against"],
+                    "goal_difference": team["goal_difference"],
+                    "classification_status": None,
+                    "row": team,
+                }
+            )
+    return rows
+
+
+def build_edition_summary_row(
+    edition_year: int,
+    match_rows: list[dict[str, Any]],
+    match_player_rows: list[dict[str, Any]],
+    match_shot_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if not match_rows:
+        return []
+    season = SEASONS_BY_YEAR[edition_year]
+    goals = sum((m.get("home_score") or 0) + (m.get("away_score") or 0) for m in match_rows)
+    xg = sum((m.get("home_xg") or 0.0) + (m.get("away_xg") or 0.0) for m in match_rows)
+    teams = {m.get("home_team_id") for m in match_rows} | {m.get("away_team_id") for m in match_rows}
+    players = {row.get("player_id") for row in match_player_rows}
+    return [
+        {
+            "edition_year": edition_year,
+            "matches": len(match_rows),
+            "finished": len(match_rows),
+            "teams": len(teams - {None}),
+            "players": len(players - {None}),
+            "goals": int(goals),
+            "shots": len(match_shot_rows),
+            "xg": round(xg, 3),
+            "summary": {
+                "source": "statsbomb",
+                "competition_label": season.competition_label,
+                "competition_id": season.competition_id,
+                "season_id": season.season_id,
+            },
+        }
+    ]
+
+
+def build_gold_substrate(edition_year: int) -> GoldServingBuild:
+    matches = _read_silver(edition_year, "matches")
+    lineups = _read_silver(edition_year, "lineups")
+    events = _read_silver(edition_year, "events")
+    shots = _read_silver(edition_year, "shots")
+
+    match_rows = build_match_rows(edition_year, matches, shots)
+    match_player_rows = build_match_player_rows(edition_year, matches, lineups, events, shots)
+    match_shot_rows = build_match_shot_rows(edition_year, shots)
+    teams_agg_rows = build_teams_agg_rows(edition_year, match_rows)
+
+    return GoldServingBuild(
+        year=edition_year,
+        matches=match_rows,
+        match_players=match_player_rows,
+        match_shots=match_shot_rows,
+        players_agg=build_players_agg_rows(edition_year, match_player_rows),
+        teams_agg=teams_agg_rows,
+        standings=build_standings_rows(edition_year, teams_agg_rows),
+        edition_summary=build_edition_summary_row(edition_year, match_rows, match_player_rows, match_shot_rows),
+        api_payloads=[],
+    )
+
+
+def rebuild_gold_serving(edition_year: int, *, database_url: str | None = None) -> dict[str, int]:
+    build = build_gold_substrate(edition_year)
+    return GoldServingRepository(database_url).replace_year(build, source="statsbomb")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build StatsBomb World Cup gold serving in Postgres.")
+    parser.add_argument("--year", type=int, default=None, help="Build a single edition. Default: every configured season.")
+    args = parser.parse_args(argv)
+
+    years = [args.year] if args.year is not None else [season.edition_year for season in WORLD_CUP_SEASONS]
+    for year in years:
+        if year not in SEASONS_BY_YEAR:
+            raise SystemExit(f"No StatsBomb season configured for edition {year}")
+        counts = rebuild_gold_serving(year)
+        print(f"[statsbomb.serving] {year}: {counts}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

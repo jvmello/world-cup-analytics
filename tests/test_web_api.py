@@ -1855,16 +1855,17 @@ def test_history_link_is_removed_but_about_link_remains() -> None:
     assert 'href: "/about", text: "Sobre"' in render_nav_body
 
 
-def test_edition_select_is_disabled_with_a_single_edition() -> None:
-    """Regression: the edition <select> let the user pick a year even though only 2026 has data —
-    switching would silently break. Disabled it directly in the markup (JS only repopulates the
-    <option> children on load, never touches the disabled attribute, so it stays disabled)."""
+def test_edition_select_is_enabled_now_that_multiple_editions_have_data() -> None:
+    """2019/2022/2023 (StatsBomb) joined 2026 (TheStatsAPI) with real gold data
+    (see src/statsbomb/serving.py) — the edition <select> used to ship
+    hardcoded `disabled` in the markup because only 2026 had anything behind
+    it. renderCatalog() in app.js already repopulates the <option> children
+    from /api/editions dynamically; it just needed the markup's `disabled`
+    removed to actually let the user switch."""
     index_html = (Path(__file__).parents[1] / "webapp/static/index.html").read_text(encoding="utf-8")
-    styles = (Path(__file__).parents[1] / "webapp/static/styles.css").read_text(encoding="utf-8")
 
     select_tag = index_html[index_html.index('<select id="edition-select"'):index_html.index("</select>")]
-    assert "disabled" in select_tag
-    assert "select:disabled" in styles
+    assert "disabled" not in select_tag
 
 
 def test_ui_ux_audit_hero_titles_and_status_vocabulary() -> None:

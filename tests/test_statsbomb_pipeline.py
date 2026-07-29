@@ -1,0 +1,222 @@
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from statsbomb.config import (
+    MEN_WORLD_CUP,
+    SEASONS_BY_YEAR,
+    WOMEN_WORLD_CUP,
+    WORLD_CUP_SEASONS,
+)
+from statsbomb import serving, silver
+
+
+def test_config_covers_2019_2022_2023_with_correct_competition() -> None:
+    # Regression for the scope bug this feature is actually about: 2019/2023
+    # are the Women's World Cup (competition_id=72), not the Men's (43) —
+    # confusing the two would pull the wrong StatsBomb season entirely.
+    assert SEASONS_BY_YEAR[2022].competition_id == MEN_WORLD_CUP
+    assert SEASONS_BY_YEAR[2022].season_id == 106
+    assert SEASONS_BY_YEAR[2022].competition_label == "Copa do Mundo"
+    assert SEASONS_BY_YEAR[2019].competition_id == WOMEN_WORLD_CUP
+    assert SEASONS_BY_YEAR[2019].season_id == 30
+    assert SEASONS_BY_YEAR[2019].competition_label == "Copa do Mundo Feminina"
+    assert SEASONS_BY_YEAR[2023].competition_id == WOMEN_WORLD_CUP
+    assert SEASONS_BY_YEAR[2023].season_id == 107
+    assert SEASONS_BY_YEAR[2023].competition_label == "Copa do Mundo Feminina"
+    # The 7 pre-existing men's editions (1958-2018) keep working unchanged.
+    old_editions = {2018, 1990, 1986, 1974, 1970, 1962, 1958}
+    assert old_editions <= set(SEASONS_BY_YEAR)
+    for year in old_editions:
+        assert SEASONS_BY_YEAR[year].competition_id == MEN_WORLD_CUP
+    assert len(WORLD_CUP_SEASONS) == len(SEASONS_BY_YEAR)
+
+
+def test_silver_get_list_value_handles_stringified_location_without_ast_error() -> None:
+    # Real bug in the old build_silver_world_cup.py: it called ast.literal_eval
+    # without importing `ast` — a NameError the moment a `location`-style column
+    # arrived as a string instead of an already-deserialized list. Confirms the
+    # rewritten silver.py both imports `ast` and parses stringified locations.
+    assert silver._get_list_value("[108.3, 40.1]", 0) == 108.3
+    assert silver._get_list_value("[108.3, 40.1]", 1) == 40.1
+    assert silver._get_list_value([108.3, 40.1], 0) == 108.3
+    assert silver._get_list_value(None, 0) is None
+    assert silver._get_list_value(float("nan"), 0) is None
+    assert silver._get_list_value("not a list", 0) is None
+
+
+def test_silver_build_shots_from_stringified_bronze_location(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(silver, "BRONZE_BASE_PATH", tmp_path / "bronze")
+    monkeypatch.setattr(silver, "SILVER_BASE_PATH", tmp_path / "silver")
+
+    events = pd.DataFrame(
+        [
+            {
+                "id": "ev1", "match_id": "1", "type": "Shot", "team_id": 10, "team": "Brazil",
+                "player_id": 100, "player": "Neymar", "location": "[108.3, 40.1]",
+                "shot_statsbomb_xg": 0.3, "shot_outcome": "Goal", "shot_body_part": "Right Foot",
+                "shot_type": "Open Play", "minute": 12, "second": 5,
+            }
+        ]
+    )
+    matches = pd.DataFrame(
+        [{"match_id": "1", "match_date": "2019-06-07", "home_team": "Brazil", "away_team": "Jamaica", "competition_stage": "Group Stage"}]
+    )
+    (tmp_path / "bronze/2019").mkdir(parents=True)
+    events.to_parquet(tmp_path / "bronze/2019/events.parquet", index=False)
+    matches.to_parquet(tmp_path / "bronze/2019/matches.parquet", index=False)
+
+    shots = silver.build_silver_shots(2019)
+
+    assert len(shots) == 1
+    row = shots.iloc[0]
+    assert row["x"] == 108.3
+    assert row["y"] == 40.1
+    assert bool(row["is_goal"]) is True
+
+
+def _sample_silver(tmp_path: Path) -> None:
+    # match_id is an int column throughout (matching real bronze/silver data,
+    # not a string) — that's load-bearing for the regression below: mixing
+    # it with float64 columns (player_id, xg) in the same DataFrame is what
+    # makes `DataFrame.iterrows()` silently upcast it to `22943.0`.
+    matches = pd.DataFrame(
+        [
+            {
+                "match_id": 1, "edition_year": 2023, "match_date": "2023-07-20", "kick_off": "10:00:00.000",
+                "competition_stage": "Group Stage", "home_team_id": 1, "home_team": "New Zealand Women's",
+                "home_team_group": None, "away_team_id": 2, "away_team": "Norway Women's",
+                "away_team_group": None, "home_score": 1, "away_score": 0, "stadium": "Eden Park",
+                "stadium_country_name": "New Zealand", "referee": None,
+            },
+            {
+                "match_id": 2, "edition_year": 2023, "match_date": "2023-08-11", "kick_off": "20:00:00.000",
+                "competition_stage": "Quarter-finals", "home_team_id": 1, "home_team": "New Zealand Women's",
+                "home_team_group": None, "away_team_id": 3, "away_team": "Spain Women's",
+                "away_team_group": None, "home_score": 0, "away_score": 2, "stadium": "Eden Park",
+                "stadium_country_name": "New Zealand", "referee": None,
+            },
+        ]
+    )
+    lineups = pd.DataFrame(
+        [
+            {
+                "match_id": 1, "edition_year": 2023, "team_name": "New Zealand Women's", "player_id": 100,
+                "player_name": "Player A", "player_nickname": float("nan"), "jersey_number": 9, "country": "New Zealand",
+                "positions": [{"position": "Center Forward", "from": "00:00", "to": "90:00", "from_period": 1, "to_period": 2}],
+            }
+        ]
+    )
+    events = pd.DataFrame(
+        [
+            {"match_id": 1, "minute": 90, "pass_goal_assist": False, "player_id": float("nan")},
+            {"match_id": 1, "minute": 25, "pass_goal_assist": True, "player_id": 100.0},
+        ]
+    )
+    shots = pd.DataFrame(
+        [
+            # Real bronze data has `player_id` as float64 in shots/events (some
+            # rows have no player, promoting the column) but int64 in lineups —
+            # this second row (no player, own goal/blocked-by-nobody style)
+            # forces pandas to infer float64 here too, exercising the real bug.
+            {
+                "match_id": 1, "shot_id": "s1", "edition_year": 2023, "team_id": 1, "team_name": "New Zealand Women's",
+                "player_id": 100.0, "player_name": "Player A", "x": 100.0, "y": 40.0, "statsbomb_xg": 0.5,
+                "shot_outcome": "Goal", "body_part": "Head", "shot_type": "Open Play", "is_goal": True,
+                "is_on_target": True, "is_penalty": False, "has_360": False, "minute": 30,
+            },
+            {
+                "match_id": 1, "shot_id": "s2", "edition_year": 2023, "team_id": 1, "team_name": "New Zealand Women's",
+                "player_id": float("nan"), "player_name": None, "x": 50.0, "y": 40.0, "statsbomb_xg": 0.1,
+                "shot_outcome": "Off T", "body_part": "Head", "shot_type": "Open Play", "is_goal": False,
+                "is_on_target": False, "is_penalty": False, "has_360": False, "minute": 60,
+            },
+        ]
+    )
+
+    for name, frame in (("matches", matches), ("lineups", lineups), ("events", events), ("shots", shots)):
+        path = tmp_path / name / "edition_year=2023.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_parquet(path, index=False)
+
+
+def test_build_gold_substrate_shapes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(serving, "SILVER_BASE_PATH", tmp_path)
+    _sample_silver(tmp_path)
+
+    build = serving.build_gold_substrate(2023)
+
+    assert len(build.matches) == 2
+    assert len(build.match_players) == 1
+    assert len(build.match_shots) == 2
+    assert len(build.players_agg) == 1
+    assert len(build.teams_agg) == 3
+    assert build.api_payloads == []
+    assert build.edition_summary[0]["summary"]["competition_label"] == "Copa do Mundo Feminina"
+
+    match_row = next(row for row in build.matches if row["match_id"] == "1")
+    assert match_row["winner_name"] == "New Zealand Women's"
+    assert match_row["status"] == "finished"
+
+    # Regression: shots/events read `player_id` back as float64 (some rows
+    # have no player, promoting the whole column) while lineups read it as
+    # int64 — an unnormalized `str(player_id)` join ("100.0" vs "100") would
+    # silently zero out every player's goals/assists/shots/xg.
+    player_row = build.match_players[0]
+    assert player_row["goals"] == 1
+    assert player_row["shots"] == 1
+    assert player_row["xg"] == 0.5
+    assert player_row["assists"] == 1
+
+
+def test_group_name_survives_nan_raw_group_without_becoming_literal_nan() -> None:
+    # pd.NA/float('nan') is truthy in Python — `x or y` silently keeps the NaN
+    # instead of falling through to the fallback, which used to serialize as
+    # the literal string "nan" in gold.standings.group_name.
+    assert serving._group_name(2023, "New Zealand Women's", float("nan")) == "A"
+    assert serving._clean(float("nan")) is None
+    assert serving._clean("A") == "A"
+
+
+def test_teams_agg_group_not_corrupted_by_knockout_match_processed_first() -> None:
+    # Regression for the real bug found while building the 2023 standings:
+    # a knockout match's group_name (derived from just the home side) must
+    # not overwrite the away side's true group when that knockout match is
+    # iterated before the team's own Group Stage fixtures.
+    match_rows = [
+        {
+            "home_team_id": "1", "home_team_name": "Japan Women's", "away_team_id": "2",
+            "away_team_name": "Norway Women's", "home_score": 3, "away_score": 1,
+            "stage": "Round 2", "group_name": "C", "home_xg": 1.0, "away_xg": 1.0,
+            "home_shots": 5, "away_shots": 5,
+        },
+        {
+            "home_team_id": "2", "home_team_name": "Norway Women's", "away_team_id": "3",
+            "away_team_name": "Philippines Women's", "home_score": 6, "away_score": 0,
+            "stage": "Group Stage", "group_name": "A", "home_xg": 2.0, "away_xg": 0.1,
+            "home_shots": 8, "away_shots": 2,
+        },
+    ]
+    teams = {row["team_id"]: row for row in serving.build_teams_agg_rows(2023, match_rows)}
+    assert teams["2"]["group_name"] == "A"
+
+
+def test_official_schedule_csvs_are_well_formed() -> None:
+    expected_counts = {2019: 52, 2022: 64, 2023: 64}
+    for year, count in expected_counts.items():
+        path = Path(f"docs/world_cup_{year}_official_schedule.csv")
+        assert path.exists(), f"missing {path}"
+        with path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+        assert len(rows) == count
+        for row in rows:
+            assert int(row["year"]) == year
+            assert row["team_a"]
+            assert row["team_b"]
+            assert row["date"]
+        numbers = sorted(int(row["match_number"]) for row in rows)
+        assert numbers == list(range(1, count + 1))

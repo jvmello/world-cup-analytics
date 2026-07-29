@@ -23,7 +23,9 @@ EXPECTED_MATCHES = {
     1986: 52,
     1990: 52,
     2018: 64,
+    2019: 52,
     2022: 64,
+    2023: 64,
     2026: 104,
 }
 
@@ -35,7 +37,9 @@ KNOWN_CHAMPIONS = {
     1986: "Argentina",
     1990: "West Germany",
     2018: "France",
+    2019: "United States Women's",
     2022: "Argentina",
+    2023: "Spain Women's",
 }
 
 
@@ -79,9 +83,13 @@ class DataService:
         normalized_data_root = str(self.data_root)
         self.gold_enabled = gold_payload_repository is not None or normalized_data_root in {"data", "/app/data"}
         self.gold_payloads = gold_payload_repository or GoldPayloadRepository()
+        self._gold_cutover_cache: dict[int, bool] = {}
 
     def catalog(self) -> dict[str, Any]:
-        return edition_catalog(self.data_root)
+        return edition_catalog(
+            self.data_root,
+            gold_payload_repository=self.gold_payloads if self.gold_enabled else None,
+        )
 
     def years(self) -> list[int]:
         return [item["year"] for item in self.catalog()["editions"]]
@@ -100,7 +108,27 @@ class DataService:
         return year == 2026 and self.thestatsapi.available(year)
 
     def _gold_cutover_active(self, year: int) -> bool:
-        return year == 2026 and self.gold_enabled
+        """True only when `gold.api_payloads` actually has rows for `year` —
+        checked dynamically (not hardcoded to 2026) so any edition that gets
+        a full payload build picks up the fast path automatically. StatsBomb
+        editions have a Postgres substrate (`gold.matches`/etc, read via
+        `_gold_substrate_frame`) but deliberately no `api_payloads` (see
+        `src/statsbomb/serving.py`), so this stays False for them and they
+        render through the older frame-based path instead.
+
+        `getattr(..., "has_payloads", None)` keeps old fakes that only
+        implement `get_payload` (see `FakeGoldPayloads` in
+        tests/test_gold_serving.py) working unchanged, same idiom as
+        `raw_gold_payload`'s `get_payload_text` lookup below.
+        """
+        if not self.gold_enabled:
+            return False
+        checker = getattr(self.gold_payloads, "has_payloads", None)
+        if checker is None:
+            return year == 2026
+        if year not in self._gold_cutover_cache:
+            self._gold_cutover_cache[year] = bool(checker(year))
+        return self._gold_cutover_cache[year]
 
     def _gold_payload(
         self,
@@ -161,6 +189,60 @@ class DataService:
             **(extra or {}),
         }
 
+    def _gold_substrate_frame(self, year: int, table: str) -> pd.DataFrame:
+        """`gold.<table>` rows for `year`, read through the same Postgres
+        pool as the 2026 payload fast-path — used by editions that have a
+        Postgres substrate but no pre-computed `gold.api_payloads` (every
+        StatsBomb edition; see `src/statsbomb/serving.py`'s module docstring
+        for why it stops short of building payloads too). Empty frame if
+        Postgres has nothing for this (year, table), same as a missing
+        parquet file — callers already treat that as "try the next source".
+
+        Gated on `self.gold_enabled`, same as `_gold_cutover_active` — an
+        isolated test data_root (tmp_path fixtures) must never see the real
+        Postgres instance's data bleed through."""
+        if not self.gold_enabled:
+            return pd.DataFrame()
+        rows = self.gold_payloads.substrate_rows(year, table)
+        return pd.DataFrame(rows or [])
+
+    @staticmethod
+    def _rename_gold_matches(frame: pd.DataFrame) -> pd.DataFrame:
+        if frame.empty:
+            return frame
+        return frame.rename(
+            columns={
+                "home_team_name": "home_team",
+                "away_team_name": "away_team",
+                "stage": "competition_stage",
+                "venue_name": "stadium",
+            }
+        )
+
+    @staticmethod
+    def _rename_gold_teams(frame: pd.DataFrame) -> pd.DataFrame:
+        if frame.empty:
+            return frame
+        return frame.rename(columns={"goals_for": "goals"})
+
+    def _gold_shots_frame(self, year: int) -> pd.DataFrame:
+        """`gold.match_shots` doesn't carry match-level context (date, stage,
+        opponent, score) — the legacy shot-map rendering path expects those
+        columns inline (the old all-parquet pipeline pre-joined them at
+        build time), so join them in here instead of duplicating them into
+        every shot row at write time."""
+        shots = self._gold_substrate_frame(year, "match_shots")
+        if shots.empty:
+            return shots
+        shots = shots.rename(columns={"xg": "statsbomb_xg"})
+        matches = self._rename_gold_matches(self._gold_substrate_frame(year, "matches"))
+        if matches.empty:
+            return shots
+        context = matches[
+            [c for c in ("match_id", "match_date", "competition_stage", "home_team", "away_team", "home_score", "away_score") if c in matches.columns]
+        ]
+        return shots.merge(context, on="match_id", how="left")
+
     def _read_parquet(self, relative: str) -> pd.DataFrame:
         path = self.data_root / relative
         if not path.exists():
@@ -201,12 +283,18 @@ class DataService:
         fifa = self._read_csv(year, "match_summary.csv")
         if not fifa.empty:
             return self._for_year(fifa, year)
+        gold = self._rename_gold_matches(self._gold_substrate_frame(year, "matches"))
+        if not gold.empty:
+            return gold
         matches = self._read_parquet(
             "gold/world_cup/gold_match_summary/gold_match_summary.parquet"
         )
         return self._for_year(matches, year)
 
     def teams_frame(self, year: int) -> pd.DataFrame:
+        gold = self._rename_gold_teams(self._gold_substrate_frame(year, "teams_agg"))
+        if not gold.empty:
+            return gold
         frame = self._for_year(
             self._read_parquet(
                 "gold/world_cup/gold_team_shot_summary/"
@@ -234,6 +322,9 @@ class DataService:
         return frame
 
     def players_frame(self, year: int) -> pd.DataFrame:
+        frame = self._gold_substrate_frame(year, "players_agg")
+        if not frame.empty:
+            return frame
         frame = self._for_year(
             self._read_parquet(
                 "gold/world_cup/gold_player_offensive_summary/"
@@ -427,6 +518,8 @@ class DataService:
             ),
             year,
         )
+        if groups.empty:
+            groups = self._gold_substrate_frame(year, "standings")
         grouped = []
         if not groups.empty and "group_name" in groups.columns:
             sort_columns = [
@@ -642,13 +735,15 @@ class DataService:
             if payload is not None:
                 return payload
             return self.thestatsapi.shots(year)
-        frame = self._for_year(
-            self._read_parquet(
-                "gold/world_cup/gold_player_shots/"
-                "gold_player_shots.parquet"
-            ),
-            year,
-        )
+        frame = self._gold_shots_frame(year)
+        if frame.empty:
+            frame = self._for_year(
+                self._read_parquet(
+                    "gold/world_cup/gold_player_shots/"
+                    "gold_player_shots.parquet"
+                ),
+                year,
+            )
         if frame.empty:
             thestatsapi_shots = self.thestatsapi.shots(year)
             if thestatsapi_shots["available"]:

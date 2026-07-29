@@ -132,6 +132,112 @@ class GoldPayloadRepository:
         payload = row.get("payload")
         return payload if isinstance(payload, str) else None
 
+    def known_editions(self) -> list[dict[str, Any]]:
+        """Every edition with a `gold.edition_summary` row — `catalog.py`
+        folds this into its parquet-based discovery so any edition built
+        into Postgres shows up in `/api/editions` even without a matching
+        parquet file (every StatsBomb edition; see `src/statsbomb/serving.py`).
+        Empty list if Postgres is unreachable — parquet discovery still runs."""
+        pool = self._connection_pool()
+        if pool is None:
+            return []
+        try:
+            import psycopg2.extras
+        except ImportError:
+            self._unavailable = True
+            return []
+
+        conn = None
+        try:
+            conn = pool.getconn()
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute("SELECT edition_year, summary FROM gold.edition_summary")
+                rows = cur.fetchall()
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            return []
+        finally:
+            if conn is not None:
+                pool.putconn(conn)
+        return [dict(row) for row in rows]
+
+    def has_payloads(self, year: int) -> bool:
+        """Whether `gold.api_payloads` has anything for `year` — the signal
+        `DataService._gold_cutover_active` uses to pick the fast pre-computed-
+        JSON path over the frame-based one. An edition can have a full
+        Postgres substrate (`gold.matches`/etc.) without this being true —
+        every StatsBomb edition does, deliberately (see
+        `src/statsbomb/serving.py`), so they keep rendering through the
+        older frame path instead."""
+        pool = self._connection_pool()
+        if pool is None:
+            return False
+        conn = None
+        try:
+            conn = pool.getconn()
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT 1 FROM gold.api_payloads WHERE edition_year = %s LIMIT 1",
+                    (year,),
+                )
+                return cur.fetchone() is not None
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            return False
+        finally:
+            if conn is not None:
+                pool.putconn(conn)
+
+    def substrate_rows(self, year: int, table: str) -> list[dict[str, Any]] | None:
+        """Raw `gold.<table>` rows for `year` — used by `DataService`'s legacy
+        frame-based rendering path (`matches_frame`/`teams_frame`/etc.) for
+        editions that have a Postgres substrate but no pre-computed
+        `gold.api_payloads` (StatsBomb editions — see `src/statsbomb/serving.py`).
+        Returns None (not []) when Postgres itself is unreachable, so callers
+        can tell "no rows for this edition" apart from "couldn't check"."""
+        if table not in {
+            "matches", "match_players", "match_shots", "players_agg",
+            "teams_agg", "standings", "edition_summary",
+        }:
+            raise ValueError(f"Unknown gold table: {table}")
+        pool = self._connection_pool()
+        if pool is None:
+            return None
+        try:
+            import psycopg2.extras
+        except ImportError:
+            self._unavailable = True
+            return None
+
+        conn = None
+        try:
+            conn = pool.getconn()
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    f"SELECT * FROM gold.{table} WHERE edition_year = %s",
+                    (year,),
+                )
+                rows = cur.fetchall()
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            return None
+        finally:
+            if conn is not None:
+                pool.putconn(conn)
+        return [dict(row) for row in rows]
+
     def resolve_match_ref(self, year: int, ref: str) -> str | None:
         """Resolve a matches/{ref} path param into the raw TheStatsAPI id
         used as gold.api_payloads.entity_id. `ref` may be a full match_key

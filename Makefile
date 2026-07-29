@@ -10,32 +10,28 @@ build:
 bash:
 	docker compose run --rm app bash
 
-extract:
-	docker compose run --rm app python src/extract_statsbomb_world_cup.py
-
-silver:
-	docker compose run --rm app python src/build_silver_world_cup.py
-
-gold:
-	docker compose run --rm app python src/build_gold_world_cup.py
-
 tournament_structure:
 	docker compose run --rm app python src/build_gold_tournament_structure.py
 
-validate:
-	docker compose run --rm app python src/validate_world_cup_data.py
+STATSBOMB_YEAR_ARGS = $(if $(YEAR),--year "$(YEAR)",)
 
-pipeline:
-	docker compose run --rm app python src/extract_statsbomb_world_cup.py
-	docker compose run --rm app python src/build_silver_world_cup.py
-	docker compose run --rm app python src/build_gold_world_cup.py
-	docker compose run --rm app python src/validate_world_cup_data.py
+statsbomb-extract:
+	docker compose run --rm app python -m statsbomb.extract $(STATSBOMB_YEAR_ARGS)
 
-player_offensive:
-	docker compose run --rm app python src/build_gold_player_offensive.py
+statsbomb-silver:
+	docker compose run --rm --no-deps app python -m statsbomb.silver $(STATSBOMB_YEAR_ARGS)
 
-dim_player:
-	docker compose run --rm app python src/silver_players.py
+statsbomb-serving:
+	docker compose run --rm app python -m statsbomb.serving $(STATSBOMB_YEAR_ARGS)
+
+statsbomb-validate:
+	docker compose run --rm app python -m statsbomb.validate
+
+statsbomb-pipeline:
+	docker compose run --rm app python -m statsbomb.extract $(STATSBOMB_YEAR_ARGS)
+	docker compose run --rm --no-deps app python -m statsbomb.silver $(STATSBOMB_YEAR_ARGS)
+	docker compose run --rm app python -m statsbomb.serving $(STATSBOMB_YEAR_ARGS)
+	docker compose run --rm app python -m statsbomb.validate
 
 fifa_pdf:
 	docker compose run --rm --no-deps app python -m fifa_pdf.cli --input-dir data/pdf/inbox --edition 2026

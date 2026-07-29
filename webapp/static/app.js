@@ -60,6 +60,7 @@
   const els = {
     view: document.querySelector("#view"),
     select: document.querySelector("#edition-select"),
+    competitionBadge: document.querySelector("#competition-badge"),
     nav: document.querySelector("#primary-nav"),
     coverage: document.querySelector("#coverage-text"),
     footerSource: document.querySelector("#footer-source"),
@@ -174,6 +175,7 @@
   }
 
   function editionYear(item) { return String(first(item, ["year", "edition", "edition_year", "id"], "")); }
+  function editionCompetitionLabel(item) { return first(item, ["competition_label"], null); }
   function editionCoverage(item) {
     const value = first(item, ["coverage_label", "coverage_level", "data_coverage_level", "level", "status", "coverage"], "Cobertura não informada");
     const resolved = isObject(value) ? first(value, ["label", "level", "status"], "Cobertura não informada") : value;
@@ -279,10 +281,11 @@
     return link;
   }
 
+  const styledEditions = new Set(["2019", "2022", "2023", "2026"]);
   function setSkin(page, year) {
     document.body.classList.remove("is-match-center");
     document.body.dataset.page = page;
-    document.body.dataset.skin = page === "history" ? "history" : year === "2022" ? "2022" : year === "2026" ? "2026" : "history";
+    document.body.dataset.skin = page === "history" ? "history" : styledEditions.has(year) ? year : "history";
   }
 
   function renderCatalog() {
@@ -296,6 +299,9 @@
     }
     els.select.value = state.year;
     state.edition = state.editions.find(item => editionYear(item) === state.year) || null;
+    const competitionLabel = state.edition ? editionCompetitionLabel(state.edition) : null;
+    els.competitionBadge.hidden = !competitionLabel || competitionLabel === "Copa do Mundo";
+    if (competitionLabel) els.competitionBadge.textContent = competitionLabel;
     const coverage = state.edition ? editionCoverage(state.edition) : "Acervo em preparação";
     // On the current edition the brand speaks for itself — the status line only shows on archive years.
     const coverageLine = els.coverage.closest(".coverage");
@@ -303,7 +309,20 @@
     els.coverage.textContent = state.year === DEFAULT_YEAR
       ? ""
       : `Arquivo da Copa do Mundo ${state.year} · ${coverage}`;
-    els.footerSource.replaceChildren(node("span", { text: "Créditos, fontes e metodologia na página " }), node("a", { href: "/about", text: "Sobre" }), node("span", { text: "." }));
+    const isStatsBomb = first(state.edition || {}, ["source"]) === "StatsBomb";
+    els.footerSource.replaceChildren(
+      ...(isStatsBomb
+        ? [
+            node("span", { text: "Dados: " }),
+            node("a", { href: "https://github.com/statsbomb/open-data", target: "_blank", rel: "noopener", text: "StatsBomb Open Data" }),
+            node("span", { text: ". Uso não comercial, sob os " }),
+            node("a", { href: "https://github.com/statsbomb/open-data/blob/master/LICENSE.pdf", target: "_blank", rel: "noopener", text: "termos da StatsBomb" }),
+            node("span", { text: ". Mais em " }),
+          ]
+        : [node("span", { text: "Créditos, fontes e metodologia na página " })]),
+      node("a", { href: "/about", text: "Sobre" }),
+      node("span", { text: "." }),
+    );
     renderNav();
   }
 
@@ -6995,7 +7014,12 @@
     ])));
 
     fragment.append(section("Dados e fontes", null, node("div", {}, [
-      node("p", { text: "As estatísticas, eventos, escalações e demais informações analíticas têm como fonte a TheStatsAPI. Métricas derivadas — como agregações por edição, taxas por 90 minutos e percentis por posição — são cálculos próprios feitos a partir dessa fonte." }),
+      node("p", { text: "Na edição 2026, as estatísticas, eventos, escalações e demais informações analíticas têm como fonte a TheStatsAPI. Métricas derivadas — como agregações por edição, taxas por 90 minutos e percentis por posição — são cálculos próprios feitos a partir dessa fonte." }),
+      node("p", {}, [
+        node("span", { text: "As edições históricas (2019, 2022, 2023) usam dados públicos da " }),
+        node("a", { href: "https://github.com/statsbomb/open-data", target: "_blank", rel: "noopener", text: "StatsBomb Open Data" }),
+        node("span", { text: ", sob uso não comercial. Os agregados de equipe e jogador dessas edições são calculados a partir dos eventos brutos da StatsBomb; métricas exclusivas da TheStatsAPI (rating, impacto na partida, radar de posição) não têm equivalente nessa fonte e por isso não aparecem nelas." }),
+      ]),
       node("p", { text: "As cores de camisa por partida seguem os documentos oficiais de designação de uniformes da FIFA, com códigos de cor normalizados para uso em interface." }),
     ])));
 

@@ -5,10 +5,13 @@ import math
 import json
 import re
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
 
 from .jersey_overrides import JERSEY_NUMBER_OVERRIDES
 from .kit_colors import kits_for
@@ -29,6 +32,11 @@ from .player_positions import (
 
 SOURCE = "TheStatsAPI"
 DEFAULT_OPENING_MATCH_ID = "mt_153637999"
+# TheStatsApiBronzeService only ever serves the 2026 edition (StatsBomb, added
+# in src/statsbomb/, is the source for every other year) — `_match_summary`
+# doesn't thread `year` through its own signature, so kits_for()'s per-edition
+# kit_pallete/ lookup uses this constant rather than a wider, riskier refactor.
+_KIT_EDITION_YEAR = 2026
 HOME_TIMEZONE = ZoneInfo("America/Sao_Paulo")
 
 # Shot outcomes already carried by the shotmap product (with richer detail: xG, body part,
@@ -43,8 +51,21 @@ SHOT_COVERED_EVENT_TYPES = {
 def json_safe(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(key): json_safe(item) for key, item in value.items()}
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple, set, np.ndarray)):
         return [json_safe(item) for item in value]
+    if value is None or value is pd.NA:
+        return None
+    if isinstance(value, (pd.Timestamp, datetime, date)):
+        return value.isoformat()
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
     return value
 
 
@@ -771,7 +792,7 @@ class TheStatsApiBronzeService:
             # Kits were computed above against the still-unresolved fixture (placeholder
             # team names like "W102", or third_place's missing stage) — recompute now
             # that home_team/away_team/stage reflect the real matchup.
-            kits = kits_for(match.get("stage"), match.get("group_name"), match.get("home_team"), match.get("away_team"))
+            kits = kits_for(year, match.get("stage"), match.get("group_name"), match.get("home_team"), match.get("away_team"))
             match["home_kit"] = (kits or {}).get(match.get("home_team"))
             match["away_kit"] = (kits or {}).get(match.get("away_team"))
         teams = {row.get("team_id"): row for row in self.teams(year).get("items", [])}
@@ -1708,6 +1729,7 @@ class TheStatsApiBronzeService:
         # Kit colors worn in this specific match (FIFA colour designation, curated
         # in kit_pallete/*.md); None when the phase file is not published yet.
         kits = kits_for(
+            _KIT_EDITION_YEAR,
             summary.get("stage"),
             summary.get("group_name"),
             summary.get("home_team"),
