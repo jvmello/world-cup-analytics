@@ -61,6 +61,8 @@
     view: document.querySelector("#view"),
     select: document.querySelector("#edition-select"),
     competitionBadge: document.querySelector("#competition-badge"),
+    brandLink: document.querySelector("#brand-link"),
+    brandYear: document.querySelector("#brand-year"),
     nav: document.querySelector("#primary-nav"),
     coverage: document.querySelector("#coverage-text"),
     footerSource: document.querySelector("#footer-source"),
@@ -299,6 +301,9 @@
     }
     els.select.value = state.year;
     state.edition = state.editions.find(item => editionYear(item) === state.year) || null;
+    els.brandYear.textContent = `Analytics · ${state.year}`;
+    els.brandLink.href = `/${state.year}`;
+    els.brandLink.setAttribute("aria-label", `worldcup Analytics ${state.year} — início`);
     const competitionLabel = state.edition ? editionCompetitionLabel(state.edition) : null;
     els.competitionBadge.hidden = !competitionLabel || competitionLabel === "Copa do Mundo";
     if (competitionLabel) els.competitionBadge.textContent = competitionLabel;
@@ -1725,14 +1730,20 @@
 
   function homeStageLabel(match) {
     if (match?.group_name) return `Grupo ${match.group_name}`;
-    const stage = String(match?.stage || "").toLowerCase();
+    // Normalized so both TheStatsAPI's slugs (round_of_16) and StatsBomb's
+    // literal English stage names ("Round of 16", "Quarter-finals", "3rd
+    // Place Final") land on the same key — StatsBomb matches used to fall
+    // through to a hardcoded, wrong "Copa do Mundo 2026" default.
+    const stage = String(match?.stage || "").toLowerCase().replace(/[\s-]+/g, "_");
     const labels = {
       group_stage: "Fase de grupos", round_of_32: "Fase de 32",
-      round_of_16: "Oitavas de final", quarter_final: "Quartas de final",
-      semi_final: "Semifinal", semifinal: "Semifinal",
-      third_place: "Disputa de 3º lugar", final: "Final",
+      round_of_16: "Oitavas de final",
+      quarter_final: "Quartas de final", quarter_finals: "Quartas de final",
+      semi_final: "Semifinal", semifinal: "Semifinal", semi_finals: "Semifinal",
+      third_place: "Disputa de 3º lugar", "3rd_place_final": "Disputa de 3º lugar",
+      final: "Final",
     };
-    return labels[stage] || "Copa do Mundo 2026";
+    return labels[stage] || match?.stage || "Fase não informada";
   }
 
   function compactMatchSide(side, rawName, className) {
@@ -2039,7 +2050,7 @@
   }
 
   function renderTeams(data) {
-    const fragment = dashboardShell("Seleções", "Compare produção, controle, eficiência e solidez defensiva das seleções na Copa 2026.", data);
+    const fragment = dashboardShell("Seleções", "Compare produção, controle, eficiência e solidez defensiva das seleções na Copa.", data);
     const experience = teamAnalysisExperience(data);
     if (experience) fragment.append(experience);
     else fragment.append(emptyState("Seleções indisponíveis", "As métricas coletivas ainda não estão disponíveis."));
@@ -2047,7 +2058,7 @@
   }
 
   function renderPlayers(data) {
-    const fragment = dashboardShell("Jogadores", "Compare produção, eficiência e perfil de atuação na Copa 2026.", data);
+    const fragment = dashboardShell("Jogadores", "Compare produção, eficiência e perfil de atuação na Copa.", data);
     const experience = playerOverviewExperience(data);
     if (experience) fragment.append(experience);
     else fragment.append(emptyState("Jogadores indisponíveis", "As estatísticas individuais ainda não estão disponíveis."));
@@ -3423,8 +3434,36 @@
         node("span", {}, [node("small", { class: "player-profile-team", text: `${displayTeamName(player.team_name)} · ${resolvedPlayerPosition(player)}` }), node("h3", { text: personName(player) })]),
         node("a", { href: compareHref("player", player.player_id), class: "profile-compare-shortcut", text: "Comparar com outro jogador" }),
       ]),
+      otherEditionAppearances(data.other_editions),
       profileSummaryLine(summaryDefinitions.map(([key, labelText, unit]) => metric(key, labelText, unit))),
       node("div", { class: "player-profile-content" }, content),
+    ].filter(Boolean));
+  }
+
+  // A human confirmed (via the identity-review surface) this is the same
+  // person as a player in another edition/source — see other_editions_for_player
+  // in webapp/data_service.py. Uses internal_id (not the raw player_id) — for
+  // 2026 specifically, every id already on the page is the internal one (its
+  // rich payload swaps raw ids for internal ones at build time), so a link
+  // built from the raw id wouldn't match anything in that edition's own
+  // player list. See other_edition_appearances' docstring in gold_payloads.py.
+  function otherEditionAppearances(otherEditions) {
+    if (!otherEditions?.length) return null;
+    return node("nav", { class: "player-other-editions", "aria-label": "Outras edições deste jogador" }, [
+      node("span", { class: "eyebrow", text: "Também aparece em" }),
+      ...otherEditions.map(entry => {
+        const href = `/${entry.edition_year}/profile?type=player&id=${encodeURIComponent(entry.internal_id)}`;
+        const link = node("a", {
+          href, class: "action-link player-other-edition-link",
+          text: `${entry.edition_year}${entry.team_name ? ` · ${displayTeamName(entry.team_name)}` : ""}`,
+        });
+        link.addEventListener("click", event => {
+          if (!isPlainNavigationClick(event)) return;
+          event.preventDefault();
+          navigateToHref(href);
+        });
+        return link;
+      }),
     ]);
   }
 
@@ -3574,7 +3613,8 @@
     const labels = {
       group_stage: "Fase de grupos", round_of_32: "Fase de 32", round_of_16: "Oitavas",
       quarter_final: "Quartas", quarter_finals: "Quartas", semi_final: "Semifinais",
-      semi_finals: "Semifinais", third_place: "Disputa de 3º lugar", final: "Final",
+      semi_finals: "Semifinais", third_place: "Disputa de 3º lugar",
+      "3rd_place_final": "Disputa de 3º lugar", final: "Final",
     };
     return labels[normalized] || "Fase não informada";
   }
@@ -3738,7 +3778,7 @@
   }
 
   function renderMatches(data) {
-    const fragment = dashboardShell("Partidas", "Calendário, resultados e detalhes dos jogos da Copa 2026.", data);
+    const fragment = dashboardShell("Partidas", "Calendário, resultados e detalhes dos jogos da Copa.", data);
     const summary = data.summary || {};
     fragment.append(node("div", { class: "matches-summary-strip" }, [
       ["Partidas", summary.matches], ["Encerradas", summary.finished], ["Próximas", summary.upcoming],
@@ -6105,19 +6145,26 @@
 
   function competitionStructuralSummary(data, currentPhase) {
     const rounds = (data.knockout || {}).rounds || [];
+    // A match is settled once it's `finished` — not just when `winner_name`
+    // is known. Penalty shootouts aren't tracked in this pipeline (see
+    // spec.md's 2026-07-29 addendum), so a knockout match tied after
+    // regulation/extra time has no computable winner_name even though it's
+    // very much over; keying off `winner_name` alone made every such match
+    // look "upcoming" forever, including ones played years ago.
+    const isSettled = match => match.status === "finished";
     const decided = [], undecided = [];
     rounds.forEach(round => (round.matches || []).forEach(match => {
-      (match.winner_name ? decided : undecided).push({ ...match, round_name: round.name });
+      (isSettled(match) ? decided : undecided).push({ ...match, round_name: round.name });
     }));
     const stamp = match => String(match.kickoff_at || match.match_date || "");
     const currentRound = rounds.find(round => round.name === (data.knockout || {}).current_phase)
-      || rounds.find(round => (round.matches || []).some(match => !match.winner_name));
+      || rounds.find(round => (round.matches || []).some(match => !isSettled(match)));
     let alive = null;
     if (currentRound) {
       const names = new Set();
       (currentRound.matches || []).forEach(match => {
-        if (match.winner_name) names.add(match.winner_name);
-        else {
+        if (isSettled(match) && match.winner_name) names.add(match.winner_name);
+        else if (!isSettled(match)) {
           if (match.home?.defined && match.home.team_name) names.add(match.home.team_name);
           if (match.away?.defined && match.away.team_name) names.add(match.away.team_name);
         }
@@ -6126,11 +6173,14 @@
     }
     const lastDecided = decided.filter(stamp).sort((a, b) => stamp(b).localeCompare(stamp(a)))[0];
     const nextMatch = undecided.filter(match => stamp(match) && (match.home?.defined || match.away?.defined)).sort((a, b) => stamp(a).localeCompare(stamp(b)))[0];
-    const path = rounds.filter(round => (round.matches || []).some(match => !match.winner_name)).map(round => round.name).join(" → ");
+    const path = rounds.filter(round => (round.matches || []).some(match => !isSettled(match))).map(round => round.name).join(" → ");
+    const lastDecidedLabel = lastDecided && (lastDecided.winner_name
+      ? `${displayTeamName(lastDecided.winner_name)} eliminou ${displayTeamName([lastDecided.home?.team_name, lastDecided.away?.team_name].find(name => name && name !== lastDecided.winner_name))}`
+      : `${compactMatchSideLabel(lastDecided.home)} ${formatValue(lastDecided.home_score)}–${formatValue(lastDecided.away_score)} ${compactMatchSideLabel(lastDecided.away)} (pênaltis)`);
     const cells = [
       ["Fase atual", currentPhase],
       alive ? ["Seleções vivas", `${alive}`] : null,
-      lastDecided ? ["Último definido", `${displayTeamName(lastDecided.winner_name)} eliminou ${displayTeamName([lastDecided.home?.team_name, lastDecided.away?.team_name].find(name => name && name !== lastDecided.winner_name))}`] : null,
+      lastDecided ? ["Último definido", lastDecidedLabel] : null,
       nextMatch ? ["Próximo jogo", `${compactMatchSideLabel(nextMatch.home)} x ${compactMatchSideLabel(nextMatch.away)} · ${homeFriendlyKickoff(nextMatch.kickoff_at || nextMatch.match_date)}`] : null,
       path ? ["Caminho até a final", path] : null,
     ].filter(Boolean);
@@ -6140,20 +6190,41 @@
 
   function renderCompetition(data) {
     state.competitionData = data;
-    const currentPhase = data.knockout?.current_phase || (data.group_stage_complete ? "Fase de 32" : "Fase de grupos");
-    const fragment = dashboardShell("Competição", "Classificação dos grupos, melhores terceiros e caminho até a final.", data);
+    // No hardcoded phase-name fallback here — StatsBomb-backed editions
+    // don't all share 2026's exact round sequence (no "Fase de 32" without
+    // 48 teams). If every knockout match is already finished, "fase atual"
+    // is just wherever the bracket ended (its last round); a genuinely
+    // ongoing phase is the first round with a still-unsettled match.
+    const knockoutRounds = data.knockout?.rounds || [];
+    const currentPhase = data.knockout?.current_phase
+      || knockoutRounds.find(round => (round.matches || []).some(match => match.status !== "finished"))?.name
+      || knockoutRounds[knockoutRounds.length - 1]?.name
+      || "Fase de grupos";
+    const fragment = dashboardShell("Competição", state.year === DEFAULT_YEAR
+      ? "Classificação dos grupos, melhores terceiros e caminho até a final."
+      : "Classificação dos grupos e caminho até a final.", data);
     const groupsView = node("div", { class: "competition-view", "data-view": "groups" });
-    const thirdsView = node("div", { class: "competition-view", "data-view": "thirds", hidden: true });
     const knockoutView = node("div", { class: "competition-view", "data-view": "knockout", hidden: true });
-    const tabs = [
-      node("button", { type: "button", role: "tab", class: "is-active", text: "Fase de grupos", "aria-selected": "true", "data-view": "groups" }),
-      node("button", { type: "button", role: "tab", text: "Melhores terceiros", "aria-selected": "false", "data-view": "thirds" }),
-      node("button", { type: "button", role: "tab", text: "Mata-mata", "aria-selected": "false", "data-view": "knockout" }),
+    const views = { groups: groupsView, knockout: knockoutView };
+    const tabDefs = [
+      { view: "groups", text: "Fase de grupos" },
+      // "Melhores terceiros" só existe pra formatos com mais grupos do que
+      // vagas diretas de mata-mata (2026, 12 grupos) — os outros (8 grupos
+      // de 4, top-2 preenche exatamente as oitavas) nunca tiveram esse
+      // mecanismo, então a aba nem aparece pra eles.
+      ...(state.year === DEFAULT_YEAR ? [{ view: "thirds", text: "Melhores terceiros" }] : []),
+      { view: "knockout", text: "Mata-mata" },
     ];
+    if (state.year === DEFAULT_YEAR) {
+      views.thirds = node("div", { class: "competition-view", "data-view": "thirds", hidden: true });
+    }
+    const tabs = tabDefs.map((def, index) => node("button", {
+      type: "button", role: "tab", class: index === 0 ? "is-active" : null,
+      text: def.text, "aria-selected": String(index === 0), "data-view": def.view,
+    }));
     const navigation = attachTabListKeyNav(node("nav", { class: "section-tabs competition-tabs", role: "tablist", "aria-label": "Navegação interna da competição" }, tabs));
 
     function selectView(view) {
-      const views = { groups: groupsView, thirds: thirdsView, knockout: knockoutView };
       Object.entries(views).forEach(([key, element]) => { element.hidden = key !== view; });
       tabs.forEach(tab => {
         const active = tab.dataset.view === view;
@@ -6161,13 +6232,12 @@
         tab.setAttribute("aria-selected", String(active));
       });
     }
-    tabs[0].onclick = () => selectView("groups");
-    tabs[1].onclick = () => selectView("thirds");
-    tabs[2].onclick = () => selectView("knockout");
+    tabs.forEach(tab => { tab.onclick = () => selectView(tab.dataset.view); });
     // Com a fase de grupos encerrada, o Mata-mata é o centro da experiência;
     // a escolha manual (?view=groups|thirds|knockout) sempre vence.
     const requestedView = new URLSearchParams(location.search).get("view");
-    const defaultView = ["groups", "thirds", "knockout"].includes(requestedView)
+    const availableViews = tabDefs.map(def => def.view);
+    const defaultView = availableViews.includes(requestedView)
       ? requestedView
       : data.group_stage_complete ? "knockout" : "groups";
     if (defaultView !== "groups") selectView(defaultView);
@@ -6185,10 +6255,12 @@
     } else {
       groupsView.append(emptyState("Grupos ainda não disponíveis", "A classificação aparecerá assim que os grupos forem definidos."));
     }
-    if (data.best_thirds?.length) {
-      thirdsView.append(section("Melhores terceiros", "8 seleções avançam", bestThirdsExperience(data.best_thirds), "best-thirds-section"));
-    } else {
-      thirdsView.append(emptyState("Melhores terceiros ainda não disponíveis", "A classificação das terceiras colocadas aparecerá com o avanço dos grupos."));
+    if (views.thirds) {
+      if (data.best_thirds?.length) {
+        views.thirds.append(section("Melhores terceiros", "8 seleções avançam", bestThirdsExperience(data.best_thirds), "best-thirds-section"));
+      } else {
+        views.thirds.append(emptyState("Melhores terceiros ainda não disponíveis", "A classificação das terceiras colocadas aparecerá com o avanço dos grupos."));
+      }
     }
 
     const knockout = data.knockout || {};
@@ -6196,7 +6268,7 @@
       node("p", { class: "knockout-notice", text: competitionKnockoutContext(knockout) }),
       knockoutBoard(knockout),
     ])));
-    fragment.append(groupsView, thirdsView, knockoutView);
+    fragment.append(groupsView, ...(views.thirds ? [views.thirds] : []), knockoutView);
     els.view.replaceChildren(fragment);
   }
 
@@ -6924,7 +6996,7 @@
       return;
     }
     const team = data.team || {};
-    const fragment = dashboardShell(teamName(team), `${team.group_name || "Copa 2026"} · ${team.classification_status || "status em aberto"}`, data);
+    const fragment = dashboardShell(teamName(team), `${team.group_name ? `Grupo ${team.group_name}` : "Copa do Mundo"} · ${team.classification_status || "status em aberto"}`, data);
     const metrics = kpis(data.summary || {}, ["played", "wins", "draws", "losses", "points", "goals_for", "goals_against", "xg", "xga", "shots"]);
     if (metrics) fragment.append(metrics);
     if (data.matches?.length) {

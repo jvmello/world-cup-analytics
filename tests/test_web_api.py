@@ -661,11 +661,15 @@ def test_score_pill_is_restricted_to_match_detail_hero() -> None:
     assert 'background: var(--wc26-teal)' in styles
     assert 'background: var(--wc26-gradient-score)' not in styles
 
-    # goal minute badges reuse the same teal token, not the green accent
-    assert 'background: var(--wc26-teal);\n  color: var(--wc26-bg);\n  box-shadow: 0 0 10px rgba(79, 191, 166' in styles
+    # goal minute badges reuse the same teal token, not the green accent.
+    # 2026-07-30: de-scoped off [data-skin="2026"] (--score-pill-bg is the
+    # shared name --wc26-teal was mapped onto) so every edition's goal-minute
+    # badge picks up its own skin's accent — same reasoning as the rest of
+    # this pass.
+    assert 'background: var(--score-pill-bg);\n  color: var(--bg);\n  box-shadow: 0 0 10px color-mix(in srgb, var(--score-pill-bg) 32%, transparent);' in styles
 
-    # the score-text component reuses the same teal token under the 2026 skin
-    assert 'body[data-skin="2026"] .score-text' in styles
+    # the score-text component reuses the same accent token, now shared across every skin
+    assert 'body .score-text' in styles
 
 
 def test_player_stats_panel_shows_opponent_unifies_timeline_and_labels_rating() -> None:
@@ -827,7 +831,10 @@ def test_shot_breakdown_charts_are_pie_charts() -> None:
 
     assert ".pie-chart-wrap" in styles
     assert ".pie-slice" in styles
-    assert "body[data-skin=\"2026\"] .breakdown-bars .player-distribution-row" in styles
+    # 2026-07-30: de-scoped off [data-skin="2026"] along with the rest of the
+    # shared component styling — breakdownBars() renders on Jogadores/Seleções
+    # for every edition now, not just 2026.
+    assert "body .breakdown-bars .player-distribution-row" in styles
     assert "grid-column: 2 / 3" in styles
 
 
@@ -1281,9 +1288,12 @@ def test_matches_frontend_is_a_compact_public_calendar() -> None:
     assert 'routeTo("matches", match.match_id)' in matches_surface
     assert "row.addEventListener(\"click\"" in matches_surface, "the entire calendar row must be clickable, not just the arrow icon"
     assert 'profileLink("team", teamId' in matches_surface
-    assert 'body[data-page="matches"][data-skin="2026"] .matches-calendar-row' in styles
-    assert 'body[data-page="matches"][data-skin="2026"] .matches-filter-bar' in styles
-    assert 'body[data-page="matches"][data-skin="2026"] .matches-filter-pills button' in styles
+    # 2026-07-30: de-scoped from [data-skin="2026"] along with the rest of
+    # the Partidas page — it renders (and now must be styled) for every
+    # edition, not just 2026.
+    assert 'body[data-page="matches"] .matches-calendar-row' in styles
+    assert 'body[data-page="matches"] .matches-filter-bar' in styles
+    assert 'body[data-page="matches"] .matches-filter-pills button' in styles
     assert "word-break: normal" in styles
 
 
@@ -1369,12 +1379,20 @@ def test_2026_theme_uses_black_editorial_world_cup_tokens() -> None:
     # Current brand (2026-07-10): SVG logo (4-color donut + bars) and "worldcup" wordmark.
     assert 'class="brand-logo"' in index
     assert '<strong class="brand-word">worldcup</strong>' in index
-    assert '<small>Analytics · 2026</small>' in index
+    # 2026-07-30: the year text is now updated dynamically by app.js
+    # (renderCatalog) to reflect whatever edition is being viewed, not
+    # hardcoded to 2026 — the id is the stable contract, static markup is
+    # just the pre-JS default.
+    assert '<small id="brand-year">Analytics · 2026</small>' in index
     assert "Central analítica" not in index
-    assert 'body[data-skin="2026"] .match-score-card' in styles
-    assert 'body[data-skin="2026"] .impact-card' in styles
-    assert 'body[data-skin="2026"] .player-metrics-table tbody tr.is-selected' in styles
-    assert 'body[data-skin="2026"] .event-goal .event-icon' in styles
+    # 2026-07-30: de-scoped along with the rest of the shared card styling —
+    # match-score-card renders on every edition, not just 2026.
+    assert 'body .match-score-card' in styles
+    # 2026-07-30: de-scoped like the rest — harmless since impact_score has
+    # no StatsBomb equivalent and .impact-card never renders outside 2026.
+    assert 'body .impact-card' in styles
+    assert 'body .player-metrics-table tbody tr.is-selected' in styles
+    assert 'body .event-goal .event-icon' in styles
     assert "@media (prefers-reduced-motion: reduce)" in styles
 
 
@@ -1399,11 +1417,14 @@ def test_2026_skin_uses_color_as_a_controlled_editorial_accent() -> None:
     ):
         assert token in skin
 
-    assert 'body[data-skin="2026"] .nav-link[aria-current="page"]' in skin
+    # 2026-07-30: nav-link/xg-point/event-icon de-scoped to universal `body`
+    # selectors — they render identically on every edition now, only the
+    # color tokens they reference (--accent etc.) vary per skin.
+    assert 'body .nav-link[aria-current="page"]' in skin
     assert 'body[data-skin="2026"] .score' in skin
     assert 'body[data-skin="2026"] .impact-inline-score' in skin
-    assert 'body[data-skin="2026"] .xg-point.is-goal' in skin
-    assert 'body[data-skin="2026"] .event-var .event-icon' in skin
+    assert 'body .xg-point.is-goal' in skin
+    assert 'body .event-var .event-icon' in skin
     assert "font-family: var(--wc26-display-font);" in skin
     assert "font-stretch: normal;" in skin
     assert "-webkit-text-stroke: var(--wc26-display-stroke) currentColor;" in skin
@@ -1448,7 +1469,7 @@ def test_match_subnav_uses_internal_hashes_without_legacy_routing() -> None:
     assert "state.pathname === `${location.pathname}${location.search}`" in app_js
     assert ".match-subnav { position: sticky; z-index: 8; top: 0; display: flex; width: 100%;" in styles
     assert ".xg-point { fill: var(--team-color, var(--accent)); stroke: #fff;" in styles
-    assert 'body[data-skin="2026"] .xg-point.is-goal' in styles
+    assert 'body .xg-point.is-goal' in styles
 
 
 def test_lineup_omits_missing_jersey_number_instead_of_a_placeholder_dash() -> None:
@@ -1645,7 +1666,9 @@ def test_analytical_pages_separate_overviews_from_individual_profiles() -> None:
     assert "creationHost" not in players_render
     assert "volumeHost" not in players_render
     assert 'minMinutes: 90, minShots: 3, minGames: 1' in app_js
-    assert 'body[data-page="players"][data-skin="2026"] .page-head' in styles
+    # .page-head sizing generalized to all editions (2026-07-30): only color/skin
+    # differs by edition now, structural page-head rules are page-scoped only.
+    assert 'body[data-page="players"] .page-head' in styles
     assert ".player-editorial-highlights" in styles
     assert ".player-comparison-switch" in styles
     assert 'section("Destaques da edição"' in teams_experience
@@ -1655,15 +1678,16 @@ def test_analytical_pages_separate_overviews_from_individual_profiles() -> None:
     assert "efficiencyHost" not in teams_experience
     assert "volumeHost" not in teams_experience
     assert "possessionHost" not in teams_experience
-    assert 'body[data-page="teams"][data-skin="2026"] .page-head' in styles
+    assert 'body[data-page="teams"] .page-head' in styles
     assert ".team-editorial-highlights" in styles
     assert ".team-comparison-map" in styles
     assert ".team-collective-profile" in styles
-    assert 'body[data-page="teams"][data-skin="2026"] .team-collective-panel .breakdown-bars' in styles
-    assert 'body[data-page="teams"][data-skin="2026"] .team-collective-panel .player-distribution-track' in styles
+    assert 'body[data-page="teams"] .team-collective-panel .breakdown-bars' in styles
+    assert 'body[data-page="teams"] .team-collective-panel .player-distribution-track' in styles
     assert "--wc26-body-font:" in styles
     assert "meta instanceof Node" in app_js
-    assert 'body[data-skin="2026"] .home-ranking-entity,' in styles
+    # de-scoped 2026-07-30: name/flag alignment must render for every edition, not just 2026.
+    assert 'body .home-ranking-entity,' in styles
     for selector in (
         ".players-control-panel", ".players-analysis-layout",
         ".players-overview-table", ".teams-analysis-layout",
@@ -1908,9 +1932,15 @@ def test_ui_ux_audit_hero_titles_and_status_vocabulary() -> None:
     styles = (Path(__file__).parents[1] / "webapp/static/styles.css").read_text(encoding="utf-8")
     app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
 
-    assert 'body[data-page="profile"][data-skin="2026"] .page-head h1,\nbody[data-page="about"][data-skin="2026"] .page-head h1 {' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .page-head h1 { font-size: 42px; }' in styles
-    assert 'body[data-page="profile"][data-skin="2026"] .page-head h1,\n  body[data-page="about"][data-skin="2026"] .page-head h1 { font-size: 42px; }' in styles
+    # De-scoped 2026-07-30: the Perfil page now renders for every edition with a
+    # gold substrate (StatsBomb included, see DataService._generic_profiles), so
+    # this hero sizing rule applies universally, not just to 2026's skin.
+    assert 'body[data-page="profile"] .page-head h1,\nbody[data-page="about"] .page-head h1 {' in styles
+    # De-scoped 2026-07-30 along with the rest of the home-page components
+    # (see test_2026_home_is_a_compact_editorial_match_center) — the mobile
+    # hero size reduction now applies to every edition's overview page.
+    assert 'body[data-page="overview"] .page-head h1 { font-size: 42px; }' in styles
+    assert 'body[data-page="profile"] .page-head h1,\n  body[data-page="about"] .page-head h1 { font-size: 42px; }' in styles
 
     assert "function homeMatchStatus" not in app_js
     home_bracket_body = app_js[app_js.index("function homeBracketMatch("):app_js.index("function homePulse(")]
@@ -1993,7 +2023,10 @@ def test_ui_ux_audit_accessibility_and_dead_code_cleanup() -> None:
     assert app_js.count("attachTabListKeyNav(node(") >= 10
 
     assert "outline: 2px solid var(--accent); outline-offset: -2px;" in styles
-    assert "outline: 2px solid var(--wc26-teal);" in styles
+    # De-scoped 2026-07-30 (Partidas page) — --wc26-teal mapped onto the
+    # shared --score-pill-bg variable so every edition gets a themed focus
+    # outline, not just 2026.
+    assert "outline: 2px solid var(--score-pill-bg);" in styles
 
     for dead_function in ("playerAnalysisExperience", "teamOverviewTable", "analysisRankingExplorer"):
         assert f"function {dead_function}" not in app_js
@@ -2048,9 +2081,11 @@ def test_world_cup_2026_design_system_contracts_are_global() -> None:
         ".segmented-control button:focus-visible",
         ".section-tabs button:focus-visible",
         ".action-link:focus-visible",
-        'body[data-skin="2026"] .segmented-control button:focus-visible',
-        'body[data-skin="2026"] .section-tabs button:focus-visible',
-        'body[data-skin="2026"] .metric-label[data-tooltip]',
+        # 2026-07-30: de-scoped to universal `body` selectors — these a11y/tooltip
+        # contracts are truly global now, not just reasserted per-skin.
+        'body .segmented-control button:focus-visible',
+        'body .section-tabs button:focus-visible',
+        'body .metric-label[data-tooltip]',
     ):
         assert css_contract in styles
 
@@ -2137,13 +2172,20 @@ def test_2026_home_is_a_compact_editorial_match_center() -> None:
         )
     )
 
-    assert 'body[data-page="overview"][data-skin="2026"] .home-summary-strip' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .home-match-row' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .home-ranking-panel' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .home-pulse' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .home-bracket-summary' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .discovery-category-grid' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .discovery-category-card' in styles
+    # 2026-07-30: these home-page component rules were de-scoped from
+    # `[data-skin="2026"]` to plain `[data-page="overview"]` — they render
+    # for every edition now (2019/2022/2023 too), not just 2026, so their
+    # layout must apply universally; only the color values (already ported
+    # to the shared --surface/--ink/--accent/etc. variables) still vary per
+    # skin. See src/statsbomb/serving.py's module docstring and the
+    # 2026-07-29 spec.md addendum for why the render call became shared.
+    assert 'body[data-page="overview"] .home-summary-strip' in styles
+    assert 'body[data-page="overview"] .home-match-row' in styles
+    assert 'body[data-page="overview"] .home-ranking-panel' in styles
+    assert 'body[data-page="overview"] .home-pulse' in styles
+    assert 'body[data-page="overview"] .home-bracket-summary' in styles
+    assert 'body[data-page="overview"] .discovery-category-grid' in styles
+    assert 'body[data-page="overview"] .discovery-category-card' in styles
     discovery = app_js[
         app_js.index("function homeDiscoveryLab"):
         app_js.index("function homeHighlights")
@@ -2236,7 +2278,12 @@ def test_competition_group_cards_get_a_stable_per_group_color() -> None:
         assert f"--group-color-{letter.lower()}:" in styles
         assert f'[data-group="{letter}"]' in styles
 
-    assert ".competition-group-card { --group-color: var(--line); min-width: 0; overflow: hidden; border: 6px solid var(--group-color);" in styles
+    # 2026-07-30: the rainbow group-color-a..l palette is 2026-only now (its
+    # 12-group format is what it was built for); every other edition's group
+    # outline defaults to the theme's own ink color instead.
+    assert ".competition-group-card { --group-color: var(--ink); min-width: 0; overflow: hidden; border: 6px solid var(--group-color);" in styles
+    for letter in "ABCDEFGHIJKL":
+        assert f'body[data-skin="2026"] .competition-group-card[data-group="{letter}"]' in styles
     assert ".group-tag {" in styles
 
 

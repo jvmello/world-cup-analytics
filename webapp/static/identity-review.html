@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090d13">
+  <meta name="robots" content="noindex,nofollow">
+  <title>World Cup Analytics · Revisão de identidade</title>
+  <link rel="stylesheet" href="/static/identity-review.css">
+  <script src="/static/identity-review.js" defer></script>
+</head>
+<body>
+  <header class="review-topbar">
+    <div><strong>Revisão de identidade</strong><small>Confirma ou rejeita jogadores sugeridos como a mesma pessoa entre fontes/edições.</small></div>
+    <label class="actor-field"><span>Responsável</span><input id="review-actor" value="local-admin" autocomplete="off"></label>
+    <label class="key-field"><span>Chave admin</span><input id="review-key" type="password" autocomplete="off" placeholder="X-Admin-Key"></label>
+  </header>
+  <nav class="review-tabs" aria-label="Filtro por status">
+    <button type="button" data-status="pending" class="is-active">Pendentes</button>
+    <button type="button" data-status="confirmed">Confirmados</button>
+    <button type="button" data-status="rejected">Rejeitados</button>
+  </nav>
+  <main id="review-content" aria-live="polite" aria-busy="true"></main>
+  <div id="review-toast" role="status" aria-live="polite"></div>
+</body>
+</html>

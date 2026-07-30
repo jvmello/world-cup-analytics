@@ -5,6 +5,7 @@ import os
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -41,6 +42,10 @@ KNOWN_CHAMPIONS = {
     2022: "Argentina",
     2023: "Spain",
 }
+
+# Same timezone TheStatsAPI's own service uses for "local_date" — the
+# frontend's calendar grouping/filters key off this field for every edition.
+HOME_TIMEZONE = ZoneInfo("America/Sao_Paulo")
 
 
 def json_safe(value: Any) -> Any:
@@ -204,7 +209,30 @@ class DataService:
         if not self.gold_enabled:
             return pd.DataFrame()
         rows = self.gold_payloads.substrate_rows(year, table)
-        return pd.DataFrame(rows or [])
+        frame = pd.DataFrame(rows or [])
+        # Applied here (not per call site) so every consumer of these two
+        # tables gets it for free — home rankings (players_frame ->
+        # overview()), Perfil, match detail's roster, etc. Previously this was
+        # applied ad hoc after `_records()` at three call sites and missed
+        # players_frame() entirely (goal/xG/assist leaders on the home page
+        # still showed the full legal name).
+        if table in ("players_agg", "match_players") and not frame.empty:
+            frame = self._apply_nickname_to_frame(frame)
+        return frame
+
+    @staticmethod
+    def _apply_nickname_to_frame(frame: pd.DataFrame) -> pd.DataFrame:
+        if "stats" not in frame.columns or "player_name" not in frame.columns:
+            return frame
+        frame = frame.copy()
+        nicknames = frame["stats"].apply(
+            lambda value: value.get("player_nickname") if isinstance(value, dict) else None
+        )
+        swap = nicknames.notna() & (nicknames != frame["player_name"])
+        frame["full_name"] = None
+        frame.loc[swap, "full_name"] = frame.loc[swap, "player_name"]
+        frame.loc[swap, "player_name"] = nicknames[swap]
+        return frame
 
     @staticmethod
     def _rename_gold_matches(frame: pd.DataFrame) -> pd.DataFrame:
@@ -279,6 +307,7 @@ class DataService:
     def _records(frame: pd.DataFrame) -> list[dict[str, Any]]:
         return json_safe(frame.to_dict(orient="records"))
 
+
     @staticmethod
     def _for_year(frame: pd.DataFrame, year: int) -> pd.DataFrame:
         if frame.empty:
@@ -291,14 +320,28 @@ class DataService:
     def matches_frame(self, year: int) -> pd.DataFrame:
         fifa = self._read_csv(year, "match_summary.csv")
         if not fifa.empty:
-            return self._for_year(fifa, year)
+            return self._stamp_defined_slots(self._for_year(fifa, year))
         gold = self._rename_gold_matches(self._gold_substrate_frame(year, "matches"))
         if not gold.empty:
-            return gold
+            return self._stamp_defined_slots(gold)
         matches = self._read_parquet(
             "gold/world_cup/gold_match_summary/gold_match_summary.parquet"
         )
-        return self._for_year(matches, year)
+        return self._stamp_defined_slots(self._for_year(matches, year))
+
+    @staticmethod
+    def _stamp_defined_slots(frame: pd.DataFrame) -> pd.DataFrame:
+        # Mirrors thestatsapi_service's home_defined/away_defined: the frontend
+        # treats an undefined slot as a bracket placeholder ("Winner of Group A")
+        # and hides its flag/link accordingly. Historical StatsBomb/generic
+        # editions never have placeholder slots — every match already has both
+        # teams named — so without this the frontend's missing fields default
+        # to falsy and every match renders as if it were undefined.
+        if "home_team" in frame.columns and "home_defined" not in frame.columns:
+            frame["home_defined"] = frame["home_team"].notna() & (frame["home_team"].astype(str) != "")
+        if "away_team" in frame.columns and "away_defined" not in frame.columns:
+            frame["away_defined"] = frame["away_team"].notna() & (frame["away_team"].astype(str) != "")
+        return frame
 
     def teams_frame(self, year: int) -> pd.DataFrame:
         gold = self._rename_gold_teams(self._gold_substrate_frame(year, "teams_agg"))
@@ -407,50 +450,71 @@ class DataService:
         }
 
     # Bracket rounds in play order — StatsBomb's `competition_stage` values
-    # match these exactly; TheStatsAPI-style slugs are used for `round.id`
-    # only as a stable key, not read back from anywhere.
+    # (first element) match these exactly; the id is a stable key (mirrors
+    # TheStatsAPI's own slugs), the third element is the pt-BR display name
+    # (StatsBomb's raw English names were leaking into the UI unstranslated).
     _KNOCKOUT_ROUND_ORDER = (
-        ("Round of 32", "round_of_32"),
-        ("Round of 16", "round_of_16"),
-        ("Quarter-finals", "quarter_final"),
-        ("Semi-finals", "semi_final"),
-        ("3rd Place Final", "third_place"),
-        ("Final", "final"),
+        ("Round of 32", "round_of_32", "Fase de 32"),
+        ("Round of 16", "round_of_16", "Oitavas de final"),
+        ("Quarter-finals", "quarter_final", "Quartas de final"),
+        ("Semi-finals", "semi_final", "Semifinal"),
+        ("3rd Place Final", "third_place", "Disputa de 3º lugar"),
+        ("Final", "final", "Final"),
     )
 
-    def _knockout_summary(self, matches: pd.DataFrame) -> dict[str, Any]:
+    def _knockout_rounds(self, matches: pd.DataFrame) -> list[dict[str, Any]]:
         stage_column = next(
             (c for c in ("competition_stage", "stage") if c in matches.columns),
             None,
         )
         if not stage_column or matches.empty:
-            return {}
+            return []
         rounds = []
-        for stage_name, stage_id in self._KNOCKOUT_ROUND_ORDER:
+        for stage_name, stage_id, stage_label in self._KNOCKOUT_ROUND_ORDER:
             stage_matches = matches[matches[stage_column].astype(str).eq(stage_name)]
             if stage_matches.empty:
                 continue
             round_matches = []
             for _, match in stage_matches.iterrows():
                 home_score, away_score = match.get("home_score"), match.get("away_score")
-                winner_name = None
-                if pd.notna(home_score) and pd.notna(away_score) and home_score != away_score:
+                winner_name = match.get("winner_name")
+                if not winner_name and pd.notna(home_score) and pd.notna(away_score) and home_score != away_score:
                     winner_name = match.get("home_team") if home_score > away_score else match.get("away_team")
                 round_matches.append(
                     {
                         "match_id": match.get("match_id"),
                         "stage": stage_name,
+                        "stage_label": stage_label,
                         "home": {"defined": True, "team_name": match.get("home_team")},
                         "away": {"defined": True, "team_name": match.get("away_team")},
                         "home_score": home_score,
                         "away_score": away_score,
+                        "penalty_home_score": match.get("penalty_home_score"),
+                        "penalty_away_score": match.get("penalty_away_score"),
+                        "decided_by": match.get("decided_by"),
                         "status": "finished" if pd.notna(home_score) and pd.notna(away_score) else "scheduled",
                         "winner_name": winner_name,
                         "match_date": match.get("match_date"),
+                        "kickoff_at": match.get("match_date"),
                     }
                 )
-            rounds.append({"id": stage_id, "name": stage_name, "matches": round_matches})
+            rounds.append({"id": stage_id, "name": stage_label, "matches": round_matches})
+        return rounds
+
+    def _knockout_summary(self, matches: pd.DataFrame) -> dict[str, Any]:
+        rounds = self._knockout_rounds(matches)
         return {"rounds": rounds} if rounds else {}
+
+    def _competition_knockout(self, matches: pd.DataFrame) -> dict[str, Any]:
+        rounds = self._knockout_rounds(matches)
+        if not rounds:
+            return {}
+        return {
+            "rounds": rounds,
+            "started": True,
+            "group_stage_complete": True,
+            "notice": "Copa encerrada — todas as fases do mata-mata já têm resultado.",
+        }
 
     def overview(self, year: int) -> dict[str, Any]:
         if self._gold_cutover_active(year):
@@ -623,6 +687,17 @@ class DataService:
         )
         if groups.empty:
             groups = self._gold_substrate_frame(year, "standings")
+        if fixtures.empty:
+            fixtures = self.matches_frame(year)
+        stage_column = next(
+            (c for c in ("competition_stage", "stage") if c in fixtures.columns),
+            None,
+        )
+        group_stage_fixtures = (
+            fixtures[fixtures[stage_column].astype(str).eq("Group Stage")]
+            if stage_column
+            else fixtures
+        )
         grouped = []
         if not groups.empty and "group_name" in groups.columns:
             sort_columns = [
@@ -633,16 +708,30 @@ class DataService:
             for name, frame in groups.sort_values(sort_columns).groupby(
                 "group_name", sort=True
             ):
-                grouped.append(
-                    {"name": str(name), "teams": self._records(frame)}
+                group_matches = (
+                    group_stage_fixtures[group_stage_fixtures["group_name"].astype(str).eq(str(name))]
+                    if "group_name" in group_stage_fixtures.columns
+                    else group_stage_fixtures.iloc[0:0]
                 )
-        if fixtures.empty:
-            fixtures = self.matches_frame(year)
+                grouped.append(
+                    {
+                        "name": str(name),
+                        "teams": self._records(frame),
+                        "matches": self._records(group_matches),
+                    }
+                )
         available = bool(grouped) or not fixtures.empty
+        # Historical StatsBomb editions (2019/2022/2023) are fully played out —
+        # unlike 2026's own rich payload, this generic path has no live/partial
+        # state to track, so the knockout bracket and "group stage complete"
+        # framing can just be computed directly from the fixture results.
         return {
             "year": year,
             "available": available,
             "groups": grouped,
+            "group_stage_complete": available,
+            "best_thirds": [],
+            "knockout": self._competition_knockout(fixtures),
             "fixtures": self._records(fixtures),
             "notice": None if available else "Estrutura da competição ausente.",
         }
@@ -755,6 +844,16 @@ class DataService:
             "notice": None if available else "Dados de jogadores ausentes.",
         }
 
+    # pt-BR label for every stage string a match's `stage` column can hold —
+    # "Group Stage" plus the same six knockout stages as _KNOCKOUT_ROUND_ORDER
+    # (kept separate from that tuple since it's keyed by raw name, not
+    # ordered play sequence). Falls back to the raw stage text when unknown,
+    # never a hardcoded wrong default like the old frontend fallback did.
+    _STAGE_LABELS = {
+        "Group Stage": "Fase de grupos",
+        **{stage_name: stage_label for stage_name, _id, stage_label in _KNOCKOUT_ROUND_ORDER},
+    }
+
     def matches(self, year: int) -> dict[str, Any]:
         if self._gold_cutover_active(year):
             return self._gold_or_unavailable(
@@ -767,9 +866,8 @@ class DataService:
             if payload is not None:
                 return payload
             return self.thestatsapi.matches(year)
-        frame = self.matches_frame(year)
+        frame = self.matches_frame(year).copy()
         available = not frame.empty
-        distribution = []
         stage_column = next(
             (
                 column
@@ -778,9 +876,30 @@ class DataService:
             ),
             None,
         )
+        # The frontend's Matches/Competition-page code reads `match.stage`
+        # (matches_frame's own column is aliased to `competition_stage` for
+        # older generic consumers like _champion()) — alias it back so both
+        # naming conventions resolve to the same value.
+        if stage_column and "stage" not in frame.columns:
+            frame["stage"] = frame[stage_column]
+        if "match_date" in frame.columns:
+            local_dates = pd.to_datetime(frame["match_date"], utc=True, errors="coerce").dt.tz_convert(HOME_TIMEZONE)
+            frame["local_date"] = local_dates.dt.date.astype(str).where(local_dates.notna(), None)
+            # Source parquet/substrate order isn't guaranteed chronological (StatsBomb
+            # editions in particular come back in an arbitrary order) — the calendar
+            # groups rows by date/stage in whatever order `items` arrives, so this must
+            # be sorted here rather than relying on the frontend.
+            frame = frame.assign(_kickoff_sort=local_dates).sort_values(
+                "_kickoff_sort", kind="stable", na_position="last"
+            ).drop(columns="_kickoff_sort")
+        distribution = []
         if stage_column:
             distribution = [
-                {"stage": str(stage), "matches": int(count)}
+                {
+                    "stage": str(stage),
+                    "stage_label": self._STAGE_LABELS.get(str(stage), str(stage)),
+                    "matches": int(count),
+                }
                 for stage, count in frame[stage_column]
                 .fillna("Não informada")
                 .value_counts()
@@ -792,11 +911,26 @@ class DataService:
                 pd.to_numeric, errors="coerce"
             )
             goals = float(scores.sum().sum()) if not scores.empty else None
+        finished = (
+            int(frame[["home_score", "away_score"]].notna().all(axis=1).sum())
+            if {"home_score", "away_score"}.issubset(frame.columns)
+            else None
+        )
+        groups = sorted({str(v) for v in frame.get("group_name", pd.Series(dtype=object)).dropna()})
+        teams = sorted({
+            str(v)
+            for column in ("home_team", "away_team")
+            if column in frame.columns
+            for v in frame[column].dropna()
+        })
+        dates = sorted({str(v) for v in frame.get("local_date", pd.Series(dtype=object)).dropna()})
         return {
             "year": year,
             "available": available,
             "summary": {
                 "matches": len(frame),
+                "finished": finished,
+                "upcoming": (len(frame) - finished) if finished is not None else None,
                 "goals": int(goals) if goals is not None else None,
                 "goals_per_match": (
                     round(goals / len(frame), 2)
@@ -805,6 +939,7 @@ class DataService:
                 ),
             },
             "stage_distribution": distribution,
+            "filters": {"groups": groups, "teams": teams, "dates": dates},
             "items": self._records(frame),
             "notice": None if available else "Dados de partidas ausentes.",
         }
@@ -1033,12 +1168,40 @@ class DataService:
             if payload is not None:
                 return payload
             return self.thestatsapi.profiles(year)
+        generic = self._generic_profiles(year)
+        if generic is not None:
+            return generic
         return {
             "year": year,
             "available": False,
             "players": [],
             "teams": [],
             "notice": "Perfis detalhados ainda não estão disponíveis para esta edição.",
+        }
+
+    def _generic_profiles(self, year: int) -> dict[str, Any] | None:
+        """List-level counterpart the Perfil selector reads before drilling
+        into `_generic_player_detail`/`_generic_team_detail` — same
+        players_agg/teams_agg substrate, just unfiltered."""
+        players_agg = self._gold_substrate_frame(year, "players_agg")
+        teams_agg = self._gold_substrate_frame(year, "teams_agg")
+        if players_agg.empty and teams_agg.empty:
+            return None
+        players = self._records(players_agg)
+        teams = self._records(teams_agg)
+        return {
+            "year": year,
+            "available": bool(players or teams),
+            "players": players,
+            "teams": teams,
+            "filters": {
+                "player_teams": sorted({p["team_name"] for p in players if p.get("team_name")}),
+                "positions": sorted({p["position"] for p in players if p.get("position")}),
+                "position_groups": [],
+                "inferred_positions": [],
+                "groups": sorted({t["group_name"] for t in teams if t.get("group_name")}),
+            },
+            "notice": None,
         }
 
     def match_detail(self, year: int, match_id: str) -> dict[str, Any]:
@@ -1054,6 +1217,9 @@ class DataService:
             if payload is not None:
                 return payload
             return self.thestatsapi.match_detail(year, match_id)
+        generic = self._generic_match_detail(year, match_id)
+        if generic is not None:
+            return generic
         return {
             "year": year,
             "available": False,
@@ -1061,6 +1227,44 @@ class DataService:
         }
 
     def player_detail(
+        self,
+        year: int,
+        player_id: str,
+        scope: str = "all",
+        match_id: str | None = None,
+    ) -> dict[str, Any]:
+        payload = self._player_detail_payload(year, player_id, scope=scope, match_id=match_id)
+        if payload.get("available"):
+            payload["other_editions"] = self.other_editions_for_player(year, player_id)
+        return payload
+
+    def other_editions_for_player(self, year: int, player_id: str) -> list[dict[str, Any]]:
+        """Every other (edition_year, player_id) this player is known under —
+        their own internal_id's other editions (free within one source, see
+        GoldPayloadRepository.other_edition_appearances) plus any
+        human-confirmed cross-source link (core.player_identity_links).
+        Empty for old fakes/test doubles that predate this method — same
+        defensive idiom as `_gold_cutover_active`'s `has_payloads` check."""
+        if not self.gold_enabled:
+            return []
+        identity_lookup = getattr(self.gold_payloads, "identity_for", None)
+        appearances_lookup = getattr(self.gold_payloads, "other_edition_appearances", None)
+        if identity_lookup is None or appearances_lookup is None:
+            return []
+        identity = identity_lookup("player", player_id)
+        if not identity:
+            return []
+        appearances = appearances_lookup(identity["internal_id"])
+        return [
+            appearance
+            for appearance in appearances
+            if not (
+                appearance.get("edition_year") == year
+                and str(appearance.get("player_id")) == str(player_id)
+            )
+        ]
+
+    def _player_detail_payload(
         self,
         year: int,
         player_id: str,
@@ -1093,6 +1297,9 @@ class DataService:
                 scope=scope,
                 match_id=match_id,
             )
+        generic = self._generic_player_detail(year, player_id, scope=scope, match_id=match_id)
+        if generic is not None:
+            return generic
         return {
             "year": year,
             "available": False,
@@ -1112,10 +1319,209 @@ class DataService:
             if payload is not None:
                 return payload
             return self.thestatsapi.team_detail(year, team_id)
+        generic = self._generic_team_detail(year, team_id)
+        if generic is not None:
+            return generic
         return {
             "year": year,
             "available": False,
             "notice": "Detalhe de seleção disponível apenas quando há estatísticas preparadas.",
+        }
+
+    @staticmethod
+    def _with_stage_alias(frame: pd.DataFrame) -> pd.DataFrame:
+        if "competition_stage" in frame.columns and "stage" not in frame.columns:
+            frame = frame.copy()
+            frame["stage"] = frame["competition_stage"]
+        return frame
+
+    def _generic_match_detail(self, year: int, match_id: str) -> dict[str, Any] | None:
+        """Builds a match_detail payload for editions with a substrate (StatsBomb)
+        but no pre-computed rich payload — reuses the same fields/shapes the
+        thestatsapi-only renderTheStatsApiMatch already knows how to draw
+        (match/players/shot_map/xg_flow), just sourced from gold.matches +
+        gold.match_players + the existing shots() aggregation instead of
+        thestatsapi's bronze bundles. Lineups/discrete events aren't available
+        in this substrate, so those sections stay empty — the renderer already
+        degrades those gracefully (matchMoments falls back to match.goals,
+        lineupPanel no-ops on a missing side)."""
+        matches = self._with_stage_alias(self.matches_frame(year))
+        if matches.empty or "match_id" not in matches.columns:
+            return None
+        row = matches[matches["match_id"].astype(str) == str(match_id)]
+        if row.empty:
+            return None
+        match = self._records(row)[0]
+
+        shots_payload = self.shots(year)
+        shot_map = [shot for shot in shots_payload.get("shot_map", []) if str(shot.get("match_id")) == str(match_id)]
+        xg_flow = [item for item in shots_payload.get("xg_flow", []) if str(item.get("match_id")) == str(match_id)]
+        # matchMoments() synthesizes a goal timeline from match.goals when no
+        # discrete event log exists (see reconciledMatchEvents in app.js).
+        match["goals"] = [
+            {
+                "minute": shot.get("minute"),
+                "team_name": shot.get("team_name"),
+                "player_name": shot.get("player_name"),
+                "xg": shot.get("statsbomb_xg"),
+                "is_own_goal": False,
+            }
+            for shot in shot_map
+            if shot.get("is_goal")
+        ]
+
+        match_players = self._gold_substrate_frame(year, "match_players")
+        players: list[dict[str, Any]] = []
+        if not match_players.empty and "match_id" in match_players.columns:
+            mine = match_players[match_players["match_id"].astype(str) == str(match_id)]
+            players = self._records(mine)
+
+        return {
+            "year": year,
+            "available": True,
+            "match": match,
+            "players": players,
+            "shot_map": shot_map,
+            "xg_flow": xg_flow,
+            "lineups": {},
+            "events": [],
+            "notice": None,
+        }
+
+    def _generic_team_detail(self, year: int, team_id: str) -> dict[str, Any] | None:
+        """team_detail counterpart to `_generic_match_detail` — see its docstring.
+        Radar/benchmarks/comparables need cross-edition percentile machinery
+        that doesn't exist for this substrate yet, so they're left empty; the
+        profile renderer already hides those sections when empty rather than
+        showing broken charts."""
+        teams_agg = self._gold_substrate_frame(year, "teams_agg")
+        if teams_agg.empty or "team_id" not in teams_agg.columns:
+            return None
+        row = teams_agg[teams_agg["team_id"].astype(str) == str(team_id)]
+        if row.empty:
+            return None
+        team = self._records(row)[0]
+
+        played = team.get("played") or 0
+
+        def per_game(key: str) -> float | None:
+            value = team.get(key)
+            return round(value / played, 2) if value is not None and played else None
+
+        team["goals_per_game"] = per_game("goals_for")
+        team["xg_per_game"] = per_game("xg")
+        team["shots_per_game"] = per_game("shots")
+        team["goals_against_per_game"] = per_game("goals_against")
+        team["xga_per_game"] = per_game("xga")
+        goals_for, shots_total, xg_total = team.get("goals_for"), team.get("shots"), team.get("xg")
+        team["conversion"] = round(goals_for / shots_total * 100, 1) if goals_for is not None and shots_total else None
+        team["goals_minus_xg"] = round(goals_for - xg_total, 2) if goals_for is not None and xg_total is not None else None
+
+        matches = self._with_stage_alias(self.matches_frame(year))
+        team_matches: list[dict[str, Any]] = []
+        if not matches.empty and {"home_team_id", "away_team_id"}.issubset(matches.columns):
+            mine = matches[
+                matches["home_team_id"].astype(str).eq(str(team_id))
+                | matches["away_team_id"].astype(str).eq(str(team_id))
+            ]
+            for match in self._records(mine):
+                is_home = str(match.get("home_team_id")) == str(team_id)
+                team_matches.append({
+                    **match,
+                    "opponent": match.get("away_team") if is_home else match.get("home_team"),
+                    "goals_for": match.get("home_score") if is_home else match.get("away_score"),
+                    "goals_against": match.get("away_score") if is_home else match.get("home_score"),
+                    "xg_for": match.get("home_xg") if is_home else match.get("away_xg"),
+                    "xg_against": match.get("away_xg") if is_home else match.get("home_xg"),
+                    "shots_for": match.get("home_shots") if is_home else match.get("away_shots"),
+                    "shots_against": match.get("away_shots") if is_home else match.get("home_shots"),
+                })
+            team_matches.sort(key=lambda item: str(item.get("match_date") or "9999"))
+
+        shots_payload = self.shots(year)
+        shot_map = [shot for shot in shots_payload.get("shot_map", []) if shot.get("team_name") == team.get("team_name")]
+
+        return {
+            "year": year,
+            "available": True,
+            "team": team,
+            "summary": team,
+            "matches": team_matches,
+            "shot_map": shot_map,
+            "benchmarks": {},
+            "radar": [],
+            "comparable_teams": [],
+            "notice": None,
+        }
+
+    def _generic_player_detail(
+        self, year: int, player_id: str, *, scope: str = "all", match_id: str | None = None
+    ) -> dict[str, Any] | None:
+        """player_detail counterpart to `_generic_match_detail` — see its
+        docstring. `scope` (group_stage/knockout/match) isn't applied here:
+        the aggregate always reflects the whole campaign, since re-aggregating
+        per scope would need the same benchmark machinery noted above. The
+        context selector still renders, it just doesn't change the numbers
+        for these editions yet."""
+        players_agg = self._gold_substrate_frame(year, "players_agg")
+        if players_agg.empty or "player_id" not in players_agg.columns:
+            return None
+        row = players_agg[players_agg["player_id"].astype(str) == str(player_id)]
+        if row.empty:
+            return None
+        player = self._records(row)[0]
+
+        # match_shots has no nickname of its own (no `stats` column there),
+        # so it always carries the full legal name — match against whichever
+        # of full_name/player_name that is, now that players_agg's own
+        # player_name may already be the nickname (see _apply_nickname_to_frame).
+        shots_payload = self.shots(year)
+        player_names = {name for name in (player.get("player_name"), player.get("full_name")) if name}
+        shot_map = [shot for shot in shots_payload.get("shot_map", []) if shot.get("player_name") in player_names]
+
+        match_players = self._gold_substrate_frame(year, "match_players")
+        match_log: list[dict[str, Any]] = []
+        if not match_players.empty and "player_id" in match_players.columns:
+            mine = match_players[match_players["player_id"].astype(str) == str(player_id)]
+            matches = self._with_stage_alias(self.matches_frame(year))
+            matches_by_id = {
+                str(item["match_id"]): item for item in self._records(matches)
+            } if not matches.empty else {}
+            for match_player in self._records(mine):
+                match = matches_by_id.get(str(match_player.get("match_id")))
+                if not match:
+                    continue
+                is_home = str(match.get("home_team_id")) == str(match_player.get("team_id"))
+                minutes_played = match_player.get("minutes_played") or 0
+                match_log.append({
+                    "match_id": match_player.get("match_id"),
+                    "match": f"{match.get('home_team')} {match.get('home_score')}–{match.get('away_score')} {match.get('away_team')}",
+                    "match_date": match.get("match_date"),
+                    "stage": match.get("stage"),
+                    "group_name": match.get("group_name"),
+                    "opponent": match.get("away_team") if is_home else match.get("home_team"),
+                    "minutes_played": match_player.get("minutes_played"),
+                    "goals": match_player.get("goals"),
+                    "xg": match_player.get("xg"),
+                    "shots": match_player.get("shots"),
+                    "shots_on_target": None,
+                    "rating": None,
+                    "participated": minutes_played > 0,
+                })
+            match_log.sort(key=lambda log: str(log.get("match_date") or "9999"))
+
+        return {
+            "year": year,
+            "available": True,
+            "player": player,
+            "summary": player,
+            "match_log": match_log,
+            "shot_map": shot_map,
+            "radar": player.get("radar") or [],
+            "benchmarks": player.get("benchmarks") or {},
+            "comparable_players": [],
+            "context": {"scope": scope, "match_id": match_id},
+            "notice": None,
         }
 
     def _collection(

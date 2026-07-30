@@ -7,6 +7,26 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
 ## Não lançado
 
 ### Adicionado
+- Vínculo de identidade de jogador entre fontes/edições (ex.: Messi na
+  StatsBomb 2022 e na TheStatsAPI 2026): nova tabela `core.player_identity_links`
+  (`docker/postgres/migrations/004_player_identity_links.sql`), script de
+  sugestão por similaridade de nome `src/identity_matching.py`
+  (`make identity-matching-candidates`) e uma fila de revisão separada e
+  desligada por padrão (`/identity-review`, flag `ENABLE_IDENTITY_REVIEW`,
+  reaproveita `ADMIN_API_KEY`) — nenhum vínculo fica visível publicamente sem
+  confirmação humana. `player_detail` agora expõe `other_editions` (só
+  vínculos confirmados) e o perfil do jogador mostra "Também aparece em" com
+  link direto pra outra edição. Nomes de jogador da StatsBomb agora preferem
+  o apelido (`player_nickname`, já capturado mas não usado) sobre o nome
+  legal completo, com o nome completo preservado em `full_name`.
+- Detalhe de partida/seleção/jogador (`match_detail`/`team_detail`/
+  `player_detail`/`profiles`) ganhou implementação genérica de verdade pra
+  edições sem `gold.api_payloads` (StatsBomb) — antes retornavam
+  `available: false` incondicionalmente, mesmo com dado pronto no substrato
+  Postgres. Reaproveita `gold.matches`/`match_players`/`match_shots`/
+  `players_agg`/`teams_agg` já existentes; radar/benchmarks/comparáveis
+  ficam vazios (sem percentis cross-edição ainda) e a UI já degrada
+  graciosamente nesse caso.
 - Unificação visual entre edições: a Home/overview usa o mesmo template rico
   (KPIs, ranking de líderes de gols/xG/assistências, recorte do mata-mata,
   destaques) para todas as edições — antes só 2026 tinha essas seções,
@@ -128,6 +148,32 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   entrar em qualquer busca de candidato.
 
 ### Corrigido
+- Resolução de internal id cross-source (`resolve_match_ref`,
+  `resolve_internal_ref`, `identity_for` em `webapp/gold_payloads.py`) tinha
+  um filtro `source = 'thestatsapi'` hardcoded — quebrava por completo os
+  links de partida/jogador/seleção nas edições StatsBomb
+  (`/2022/matches/<internal_id>` nunca resolvia). `internal_id` já
+  identifica a linha sozinho (uma linha em `core.*` só é escrita por uma
+  fonte), o filtro era desnecessário e incorreto.
+- Classificação de grupo (`build_standings_rows`, `src/statsbomb/serving.py`)
+  agregava estatísticas do torneio inteiro (incluindo mata-mata) em vez de só
+  a fase de grupos — uma seleção que chegasse à final aparecia com 7 jogos e
+  14 pontos numa tabela de grupo de 4 times (máximo real: 3 jogos). Agora
+  filtra por `stage == "Group Stage"` antes de agregar.
+- Calendário de partidas (StatsBomb) não vinha ordenado por data (ordem
+  arbitrária do parquet/substrato) e todo jogo aparecia sem bandeira/link de
+  time — a UI trata `home_defined`/`away_defined` ausentes como "time ainda
+  não definido" (placeholder de chave de mata-mata), mas esses campos só
+  eram calculados no caminho TheStatsAPI. `matches_frame` agora ordena por
+  `match_date` e carimba `home_defined`/`away_defined` como `True` sempre
+  que o nome do time já é conhecido (sempre o caso em dado histórico).
+- CSS de várias telas (Jogadores, Seleções, Perfil, parte de Partidas/
+  Competição) ficava presa a `[data-skin="2026"]` mesmo sendo estrutura
+  compartilhada entre edições — StatsBomb (2019/2022/2023) renderizava sem
+  estilo nenhum nessas seções. De-escopado para seletores universais,
+  variáveis de cor genéricas (`--bg`/`--accent`/etc.) no lugar das
+  `--wc26-*`; o que é genuinamente exclusivo de 2026 (score-pill,
+  impact-score, paleta arco-íris de 12 grupos) permanece escopado.
 - "Quem avançou" chamava de "avançou" a vitória na disputa de 3º lugar e (quando
   acontecer) a vitória na Final — mas ninguém avança de nenhuma das duas: a
   disputa de 3º lugar é o último jogo de classificação, e quem vence a Final não

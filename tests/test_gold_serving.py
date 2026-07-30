@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pandas as pd
+
 from thestatsapi.serving import (
     GOLD_TABLES,
     GoldServingBuild,
@@ -349,3 +351,89 @@ def test_data_service_maps_match_scope_player_detail_to_gold_payload(
     )
 
     assert service.player_detail(2026, "p_1", scope="match", match_id="mt_1") == expected
+
+
+class FakeGoldPayloadsWithIdentity(FakeGoldPayloads):
+    """FakeGoldPayloads plus the two methods `other_editions_for_player`
+    needs — a separate double from FakeGoldPayloads itself so every other
+    test in this file keeps exercising the "old fake without these methods"
+    defensive path (other_editions_for_player must return [] there, not
+    raise AttributeError)."""
+
+    def __init__(self, payloads: dict, identities: dict[str, int], appearances: dict[int, list[dict]]) -> None:
+        super().__init__(payloads)
+        self.identities = identities
+        self.appearances = appearances
+
+    def identity_for(self, entity_type: str, raw_id: str) -> dict | None:
+        internal_id = self.identities.get(raw_id)
+        return {"internal_id": internal_id} if internal_id is not None else None
+
+    def other_edition_appearances(self, internal_id: int) -> list[dict]:
+        return self.appearances.get(internal_id, [])
+
+
+def test_other_editions_excludes_the_currently_viewed_entry(tmp_path: Path) -> None:
+    # Uses year=2026 like every other gold-payload test in this file:
+    # FakeGoldPayloads(WithIdentity) has no has_payloads/substrate_rows, so
+    # _gold_cutover_active's getattr(...)-is-None fallback ("assume 2026 has
+    # payloads") is what routes this through _gold_payload instead of the
+    # substrate-frame path (which would need a real substrate_rows to call).
+    data_root = _sample_bronze(tmp_path)
+    expected = {"year": 2026, "available": True, "player": {"player_id": "5503"}}
+    repo = FakeGoldPayloadsWithIdentity(
+        payloads={(2026, "player_detail", "5503", "all"): expected},
+        identities={"5503": 3023},
+        appearances={
+            3023: [
+                {"edition_year": 2026, "internal_id": 3023, "player_id": "5503", "team_name": "Argentina"},
+                {"edition_year": 2018, "internal_id": 3023, "player_id": "5503", "team_name": "Argentina"},
+                {"edition_year": 2022, "internal_id": 32, "player_id": "pl_1", "team_name": "Argentina"},
+            ],
+        },
+    )
+    service = DataService(data_root, admin_db_path=tmp_path / "admin.db", gold_payload_repository=repo)
+
+    result = service.player_detail(2026, "5503")
+
+    other_years = sorted(item["edition_year"] for item in result["other_editions"])
+    assert other_years == [2018, 2022]
+    assert all(not (item["edition_year"] == 2026 and item["player_id"] == "5503") for item in result["other_editions"])
+
+
+def test_other_editions_is_empty_for_fakes_that_predate_the_feature(tmp_path: Path) -> None:
+    # FakeGoldPayloads (the plain one, used throughout this file) has neither
+    # identity_for nor other_edition_appearances — the enrichment must no-op,
+    # not raise, so every pre-existing test in this file keeps working unchanged.
+    data_root = _sample_bronze(tmp_path)
+    expected = {"year": 2026, "available": True, "player": {"player_id": "p_1"}}
+    repo = FakeGoldPayloads({(2026, "player_detail", "p_1", "all"): expected})
+    service = DataService(data_root, admin_db_path=tmp_path / "admin.db", gold_payload_repository=repo)
+
+    result = service.player_detail(2026, "p_1")
+
+    assert result["other_editions"] == []
+
+
+def test_apply_nickname_to_frame_swaps_display_name_and_keeps_full_name() -> None:
+    # Centralized in _gold_substrate_frame (applied to players_agg/match_players
+    # as soon as they're read) so every consumer — home page leaders, Perfil,
+    # match rosters — shows the nickname consistently, not just the few call
+    # sites that used to remember to ask for it after the fact.
+    frame = pd.DataFrame([
+        {"player_id": "1", "player_name": "Carlos Armando Gruezo Arboleda", "stats": {"player_nickname": "Carlos Gruezo"}},
+        {"player_id": "2", "player_name": "Jonathan David", "stats": {}},
+    ])
+    result = DataService._apply_nickname_to_frame(frame)
+    by_id = result.set_index("player_id")
+    assert by_id.loc["1", "player_name"] == "Carlos Gruezo"
+    assert by_id.loc["1", "full_name"] == "Carlos Armando Gruezo Arboleda"
+    assert by_id.loc["2", "player_name"] == "Jonathan David"
+    assert by_id.loc["2", "full_name"] is None
+
+
+def test_apply_nickname_to_frame_is_a_no_op_without_a_stats_column() -> None:
+    frame = pd.DataFrame([{"player_id": "1", "player_name": "Jonathan David"}])
+    result = DataService._apply_nickname_to_frame(frame)
+    assert "full_name" not in result.columns
+    assert result.loc[0, "player_name"] == "Jonathan David"

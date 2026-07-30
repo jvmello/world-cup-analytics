@@ -368,8 +368,17 @@ def build_players_agg_rows(
     if not match_player_rows:
         return []
     frame = pd.DataFrame(match_player_rows)
+    # StatsBomb's lineup data carries a common/nickname (e.g. "Carlos Gruezo")
+    # alongside the full legal name (e.g. "Carlos Armando Gruezo Arboleda") —
+    # captured per-match in `stats.player_nickname` (see build_match_player_rows
+    # below). Flattened here so it survives the groupby into the season-level
+    # aggregate; DataService decides whether/when to prefer it for display.
+    frame["player_nickname"] = frame["stats"].apply(
+        lambda value: (value or {}).get("player_nickname")
+    )
     grouped = frame.groupby("player_id", as_index=False).agg(
         player_name=("player_name", "first"),
+        player_nickname=("player_nickname", "first"),
         team_id=("team_id", "first"),
         team_name=("team_name", "first"),
         position=("position", "first"),
@@ -405,13 +414,21 @@ def build_players_agg_rows(
                 "radar": [],
                 "radar_dimensions": {},
                 "benchmarks": {},
-                "stats": {},
+                # TABLE_COLUMNS/_insert_rows only persist declared columns — a bare
+                # top-level "player_nickname" key would be silently dropped on
+                # insert, so it rides inside stats (the one JSONB column that
+                # actually survives), same place build_match_player_rows puts it.
+                "stats": (
+                    {"player_nickname": row.get("player_nickname")}
+                    if row.get("player_nickname")
+                    else {}
+                ),
             }
         )
     return rows
 
 
-def build_teams_agg_rows(edition_year: int, match_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _aggregate_team_rows(edition_year: int, match_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not match_rows:
         return []
     stats: dict[str, dict[str, Any]] = {}
@@ -505,9 +522,20 @@ def build_teams_agg_rows(edition_year: int, match_rows: list[dict[str, Any]]) ->
     return rows
 
 
-def build_standings_rows(edition_year: int, teams_agg_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def build_teams_agg_rows(edition_year: int, match_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return _aggregate_team_rows(edition_year, match_rows)
+
+
+def build_standings_rows(edition_year: int, match_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # Group standings must reflect only the group-stage round-robin (played=3 in a
+    # 4-team group) — aggregating every match (as `teams_agg`/build_teams_agg_rows
+    # does, by design, for whole-campaign team stats) leaked knockout wins/points
+    # into the table, e.g. a finalist showing 7 "played" and 14 points in its group.
+    group_stage_rows = [match for match in match_rows if match.get("stage") == "Group Stage"]
+    group_teams_agg_rows = _aggregate_team_rows(edition_year, group_stage_rows)
+
     by_group: dict[str, list[dict[str, Any]]] = {}
-    for team in teams_agg_rows:
+    for team in group_teams_agg_rows:
         group_name = team.get("group_name")
         if not group_name:
             continue
@@ -595,7 +623,7 @@ def build_gold_substrate(edition_year: int) -> GoldServingBuild:
         match_shots=match_shot_rows,
         players_agg=build_players_agg_rows(edition_year, match_player_rows),
         teams_agg=teams_agg_rows,
-        standings=build_standings_rows(edition_year, teams_agg_rows),
+        standings=build_standings_rows(edition_year, match_rows),
         edition_summary=build_edition_summary_row(edition_year, match_rows, match_player_rows, match_shot_rows),
         api_payloads=[],
     )

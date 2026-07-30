@@ -226,6 +226,75 @@ def test_teams_agg_group_not_corrupted_by_knockout_match_processed_first() -> No
     assert teams["2"]["group_name"] == "A"
 
 
+def test_players_agg_carries_nickname_through_in_stats_json() -> None:
+    # gold.players_agg has no dedicated player_nickname column — TABLE_COLUMNS/
+    # _insert_rows in gold_schema.py only persist declared columns, so a bare
+    # top-level key would silently vanish on insert. Regression: the nickname
+    # must ride inside `stats` (the one JSONB column that survives), same
+    # place build_match_player_rows already puts it.
+    match_player_rows = [
+        {
+            "match_id": "1", "player_id": "12583", "team_id": "3565", "team_name": "Ecuador",
+            "player_name": "Carlos Armando Gruezo Arboleda", "position": "Center Defensive Midfield",
+            "minutes_played": 45.0, "goals": 0, "assists": 0, "xg": 0.0, "shots": 0,
+            "stats": {"jersey_number": 8, "player_nickname": "Carlos Gruezo"},
+        },
+    ]
+    rows = serving.build_players_agg_rows(2022, match_player_rows)
+    assert rows[0]["stats"] == {"player_nickname": "Carlos Gruezo"}
+    assert rows[0]["player_name"] == "Carlos Armando Gruezo Arboleda"
+
+
+def test_players_agg_stats_stays_empty_without_a_nickname() -> None:
+    match_player_rows = [
+        {
+            "match_id": "1", "player_id": "1", "team_id": "1", "team_name": "Canada",
+            "player_name": "Jonathan David", "position": "Center Forward",
+            "minutes_played": 90.0, "goals": 1, "assists": 0, "xg": 0.5, "shots": 2,
+            "stats": {"jersey_number": 20, "player_nickname": None},
+        },
+    ]
+    rows = serving.build_players_agg_rows(2022, match_player_rows)
+    assert rows[0]["stats"] == {}
+
+
+def test_standings_only_count_group_stage_matches() -> None:
+    # Regression: build_standings_rows used to receive the whole-tournament
+    # teams_agg rows directly, so a finalist's group table row showed every
+    # knockout win/point mixed in (e.g. "played": 7, "points": 14 in a 4-team
+    # group that can only ever produce played=3). Standings must be built from
+    # group-stage matches only, independent of the whole-campaign teams_agg.
+    match_rows = [
+        {
+            "home_team_id": "1", "home_team_name": "Argentina", "away_team_id": "2",
+            "away_team_name": "Mexico", "home_score": 2, "away_score": 0,
+            "stage": "Group Stage", "group_name": "C", "home_xg": 1.0, "away_xg": 0.2,
+            "home_shots": 8, "away_shots": 3,
+        },
+        {
+            "home_team_id": "1", "home_team_name": "Argentina", "away_team_id": "3",
+            "away_team_name": "Poland", "home_score": 2, "away_score": 0,
+            "stage": "Group Stage", "group_name": "C", "home_xg": 1.2, "away_xg": 0.3,
+            "home_shots": 9, "away_shots": 4,
+        },
+        {
+            "home_team_id": "4", "home_team_name": "Saudi Arabia", "away_team_id": "1",
+            "away_team_name": "Argentina", "home_score": 2, "away_score": 1,
+            "stage": "Group Stage", "group_name": "C", "home_xg": 1.5, "away_xg": 1.0,
+            "home_shots": 6, "away_shots": 7,
+        },
+        {
+            "home_team_id": "1", "home_team_name": "Argentina", "away_team_id": "5",
+            "away_team_name": "Australia", "home_score": 2, "away_score": 1,
+            "stage": "Round of 16", "group_name": "C", "home_xg": 1.8, "away_xg": 0.5,
+            "home_shots": 12, "away_shots": 5,
+        },
+    ]
+    standings = {row["team_id"]: row for row in serving.build_standings_rows(2023, match_rows)}
+    assert standings["1"]["played"] == 3
+    assert standings["1"]["points"] == 6
+
+
 def test_official_schedule_csvs_are_well_formed() -> None:
     expected_counts = {2019: 52, 2022: 64, 2023: 64}
     for year, count in expected_counts.items():

@@ -239,14 +239,22 @@ class GoldPayloadRepository:
         return [dict(row) for row in rows]
 
     def resolve_match_ref(self, year: int, ref: str) -> str | None:
-        """Resolve a matches/{ref} path param into the raw TheStatsAPI id
-        used as gold.api_payloads.entity_id. `ref` may be a full match_key
+        """Resolve a matches/{ref} path param into the raw provider id used
+        as gold.api_payloads.entity_id. `ref` may be a full match_key
         ('2026-7'), the bare official number within `year` ('7' — the app's
         own URLs use this form since the year is already the path's own
         segment), an internal numeric id, or (during the transition) the
         raw id itself — tried in that order. Returns None if `ref` doesn't
         resolve to anything in core.* (caller should fall back to treating
-        `ref` as already a raw id)."""
+        `ref` as already a raw id).
+
+        Not filtered by `source`: a given `core.matches` row (and its id) is
+        only ever written by one ingestion pipeline (thestatsapi for 2026,
+        statsbomb for every other edition), so `internal_id` alone already
+        identifies at most one `core.external_ids` row — adding a hardcoded
+        `source = 'thestatsapi'` filter here just made every StatsBomb
+        edition's match links (`/2022/matches/<internal_id>`) fail to
+        resolve and 404."""
         pool = self._connection_pool()
         if pool is None:
             return None
@@ -259,7 +267,7 @@ class GoldPayloadRepository:
                     SELECT e.external_id
                     FROM core.matches m
                     JOIN core.external_ids e
-                        ON e.entity_type = 'match' AND e.internal_id = m.id AND e.source = 'thestatsapi'
+                        ON e.entity_type = 'match' AND e.internal_id = m.id
                     WHERE m.match_key = ANY(%s) AND m.edition_year = %s
                     """,
                     ([ref, f"{year}-{ref}"], year),
@@ -271,7 +279,7 @@ class GoldPayloadRepository:
                     cur.execute(
                         """
                         SELECT external_id FROM core.external_ids
-                        WHERE entity_type = 'match' AND source = 'thestatsapi' AND internal_id = %s
+                        WHERE entity_type = 'match' AND internal_id = %s
                         """,
                         (int(ref),),
                     )
@@ -292,8 +300,10 @@ class GoldPayloadRepository:
 
     def resolve_internal_ref(self, entity_type: str, ref: str) -> str | None:
         """Resolve a teams/{ref} or players/{ref} path param: `ref` as an
-        internal numeric id -> raw TheStatsAPI id. Returns None if `ref`
-        isn't a known internal id (caller falls back to treating it as raw)."""
+        internal numeric id -> raw provider id. Returns None if `ref` isn't
+        a known internal id (caller falls back to treating it as raw). Not
+        filtered by `source` — see resolve_match_ref's docstring; the same
+        reasoning applies to team/player internal ids."""
         if not ref.isdigit():
             return None
         pool = self._connection_pool()
@@ -306,7 +316,7 @@ class GoldPayloadRepository:
                 cur.execute(
                     """
                     SELECT external_id FROM core.external_ids
-                    WHERE entity_type = %s AND source = 'thestatsapi' AND internal_id = %s
+                    WHERE entity_type = %s AND internal_id = %s
                     """,
                     (entity_type, int(ref)),
                 )
@@ -324,9 +334,12 @@ class GoldPayloadRepository:
                 pool.putconn(conn)
 
     def identity_for(self, entity_type: str, raw_id: str) -> dict[str, Any] | None:
-        """internal_id (+ match_key for matches) for a raw TheStatsAPI id —
-        used to enrich single-entity detail responses at read time. Returns
-        None if unresolved (e.g. gold hasn't been rebuilt since 018 shipped)."""
+        """internal_id (+ match_key for matches) for a raw provider id — used
+        to enrich single-entity detail responses at read time. Returns None
+        if unresolved (e.g. gold hasn't been rebuilt since 018 shipped). Not
+        filtered by `source` — see resolve_match_ref's docstring: a raw id
+        only ever comes from the one pipeline that wrote it, so entity_type +
+        external_id alone already identify at most one row."""
         pool = self._connection_pool()
         if pool is None:
             return None
@@ -337,7 +350,7 @@ class GoldPayloadRepository:
                 cur.execute(
                     """
                     SELECT internal_id FROM core.external_ids
-                    WHERE entity_type = %s AND source = 'thestatsapi' AND external_id = %s
+                    WHERE entity_type = %s AND external_id = %s
                     """,
                     (entity_type, raw_id),
                 )
@@ -352,6 +365,202 @@ class GoldPayloadRepository:
                     if match_row and match_row[0]:
                         result["match_key"] = match_row[0]
                 return result
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            return None
+        finally:
+            if conn is not None:
+                pool.putconn(conn)
+
+    def other_edition_appearances(self, internal_id: int) -> list[dict[str, Any]]:
+        """Every (edition_year, internal_id, external player_id, team_name) a
+        player's internal_id appears under in `gold.players_agg` — its own
+        internal_id already covers every edition of whichever source created
+        it for free (StatsBomb's own player_id is stable across StatsBomb
+        seasons, see src/identity_matching.py's docstring), plus any OTHER
+        internal_id confirmed as the same person via
+        `core.player_identity_links` (status='confirmed' only —
+        pending/rejected pairs never reach here). Empty list if Postgres is
+        unreachable or nothing links up.
+
+        Returns `internal_id` alongside the raw `player_id` because for
+        editions with a pre-built rich payload (2026's own gold.api_payloads),
+        every id a client already has (list rows, other detail responses) is
+        the internal one — `identity.enrich_payload` swaps it in at build
+        time — so a link built from the raw `player_id` here wouldn't match
+        anything in that edition's own player list. StatsBomb editions have
+        no such payload, so their `internal_id` and `player_id` legitimately
+        differ; callers building a cross-edition link should always prefer
+        `internal_id` (main.py's routes already resolve internal ids first,
+        falling back to raw only when unresolved)."""
+        pool = self._connection_pool()
+        if pool is None:
+            return []
+        conn = None
+        try:
+            conn = pool.getconn()
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT player_b_id FROM core.player_identity_links
+                    WHERE player_a_id = %s AND status = 'confirmed'
+                    UNION
+                    SELECT player_a_id FROM core.player_identity_links
+                    WHERE player_b_id = %s AND status = 'confirmed'
+                    """,
+                    (internal_id, internal_id),
+                )
+                internal_ids = [internal_id] + [row[0] for row in cur.fetchall()]
+                cur.execute(
+                    """
+                    SELECT DISTINCT edition_year, player_internal_id, player_id, team_name
+                    FROM gold.players_agg
+                    WHERE player_internal_id = ANY(%s) AND scope = 'all'
+                    ORDER BY edition_year DESC
+                    """,
+                    (internal_ids,),
+                )
+                return [
+                    {
+                        "edition_year": row[0],
+                        "internal_id": row[1],
+                        "player_id": row[2],
+                        "team_name": row[3],
+                    }
+                    for row in cur.fetchall()
+                ]
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            return []
+        finally:
+            if conn is not None:
+                pool.putconn(conn)
+
+    @staticmethod
+    def _player_identity_context(cur: Any, internal_id: int) -> dict[str, Any]:
+        cur.execute(
+            "SELECT source FROM core.external_ids WHERE entity_type = 'player' AND internal_id = %s LIMIT 1",
+            (internal_id,),
+        )
+        source_row = cur.fetchone()
+        cur.execute(
+            """
+            SELECT DISTINCT edition_year, team_name FROM gold.players_agg
+            WHERE player_internal_id = %s AND scope = 'all'
+            ORDER BY edition_year DESC
+            """,
+            (internal_id,),
+        )
+        editions = [{"edition_year": row[0], "team_name": row[1]} for row in cur.fetchall()]
+        return {"source": source_row[0] if source_row else None, "editions": editions}
+
+    def list_identity_link_candidates(self, status: str = "pending") -> list[dict[str, Any]]:
+        """Candidate pairs for the identity-review surface (webapp/main.py's
+        `/api/admin/identity-links`) — each with enough context (source,
+        editions/team per side) for a human to actually judge the match, not
+        just two internal ids. Populated by src/identity_matching.py."""
+        pool = self._connection_pool()
+        if pool is None:
+            return []
+        conn = None
+        try:
+            conn = pool.getconn()
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT l.id, l.player_a_id, l.player_b_id, l.match_score, l.match_reason,
+                           l.status, l.reviewed_by, l.reviewed_at, l.created_at,
+                           pa.display_name, pb.display_name
+                    FROM core.player_identity_links l
+                    JOIN core.players pa ON pa.id = l.player_a_id
+                    JOIN core.players pb ON pb.id = l.player_b_id
+                    WHERE l.status = %s
+                    ORDER BY l.created_at DESC
+                    """,
+                    (status,),
+                )
+                rows = cur.fetchall()
+                items = []
+                for (
+                    link_id, player_a_id, player_b_id, score, reason,
+                    link_status, reviewed_by, reviewed_at, created_at, name_a, name_b,
+                ) in rows:
+                    items.append(
+                        {
+                            "id": link_id,
+                            "match_score": float(score) if score is not None else None,
+                            "match_reason": reason,
+                            "status": link_status,
+                            "reviewed_by": reviewed_by,
+                            "reviewed_at": reviewed_at.isoformat() if reviewed_at else None,
+                            "created_at": created_at.isoformat() if created_at else None,
+                            "player_a": {
+                                "internal_id": player_a_id,
+                                "display_name": name_a,
+                                **self._player_identity_context(cur, player_a_id),
+                            },
+                            "player_b": {
+                                "internal_id": player_b_id,
+                                "display_name": name_b,
+                                **self._player_identity_context(cur, player_b_id),
+                            },
+                        }
+                    )
+                return items
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            return []
+        finally:
+            if conn is not None:
+                pool.putconn(conn)
+
+    def decide_identity_link(self, link_id: int, decision: str, *, reviewed_by: str) -> dict[str, Any] | None:
+        """Confirms or rejects a candidate pair. Only 'confirmed' links are
+        ever read back by `other_edition_appearances` — rejecting one just
+        marks it so `list_identity_link_candidates` stops surfacing it as
+        pending; nothing else in the app changes."""
+        if decision not in {"confirmed", "rejected"}:
+            return None
+        pool = self._connection_pool()
+        if pool is None:
+            return None
+        conn = None
+        try:
+            conn = pool.getconn()
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE core.player_identity_links
+                    SET status = %s, reviewed_by = %s, reviewed_at = now()
+                    WHERE id = %s
+                    RETURNING id, player_a_id, player_b_id, status, reviewed_by, reviewed_at
+                    """,
+                    (decision, reviewed_by, link_id),
+                )
+                row = cur.fetchone()
+                conn.commit()
+                if row is None:
+                    return None
+                return {
+                    "id": row[0],
+                    "player_a_id": row[1],
+                    "player_b_id": row[2],
+                    "status": row[3],
+                    "reviewed_by": row[4],
+                    "reviewed_at": row[5].isoformat() if row[5] else None,
+                }
         except Exception:
             if conn is not None:
                 try:

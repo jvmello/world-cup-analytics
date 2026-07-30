@@ -95,6 +95,16 @@ def edition_catalog(data_root: Path, *, gold_payload_repository: Any | None = No
     fifa_root = data_root / "silver/fifa_pdf/world_cup"
     thestatsapi_root = data_root / "bronze/thestatsapi/world_cup"
     edition_meta = _edition_meta(gold_payload_repository)
+    # Editions with a Postgres gold substrate (gold.edition_summary) but no
+    # api_payloads — every StatsBomb edition. player_detail/team_detail now
+    # have a generic implementation sourced straight from that substrate
+    # (DataService._generic_player_detail/_generic_team_detail), so profile
+    # pages work for them too, not just TheStatsAPI's 2026.
+    gold_substrate_years = (
+        {int(row["edition_year"]) for row in gold_payload_repository.known_editions()}
+        if gold_payload_repository is not None
+        else set()
+    )
     for year in discover_editions(data_root, gold_payloads=gold_payload_repository):
         fifa_files = list((fifa_root / str(year)).glob("*.csv"))
         is_fifa = bool(fifa_files)
@@ -103,12 +113,13 @@ def edition_catalog(data_root: Path, *, gold_payload_repository: Any | None = No
                 "page=*/response.json"
             )
         )
+        has_gold_substrate = year in gold_substrate_years and not has_thestatsapi
         capabilities = {
             "overview": True,
             "competition": True,
             "teams": True,
             "players": True,
-            "profile": has_thestatsapi,
+            "profile": has_thestatsapi or has_gold_substrate,
             "matches": True,
             "shots": (not is_fifa) or has_thestatsapi,
             "xg": (not is_fifa) or has_thestatsapi,
@@ -131,6 +142,8 @@ def edition_catalog(data_root: Path, *, gold_payload_repository: Any | None = No
             ]
         else:
             menus = [{"id": key, "label": label} for key, label in COMMON_MENUS]
+            if has_gold_substrate:
+                menus.append({"id": "profile", "label": "Perfil"})
             if capabilities["shots"]:
                 menus.append({"id": "shots", "label": "Finalizações e xG"})
             if capabilities["official_metrics"]:

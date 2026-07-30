@@ -33,6 +33,9 @@ statsbomb-pipeline:
 	docker compose run --rm app python -m statsbomb.serving $(STATSBOMB_YEAR_ARGS)
 	docker compose run --rm app python -m statsbomb.validate
 
+identity-matching-candidates:
+	docker compose run --rm app python -m identity_matching
+
 fifa_pdf:
 	docker compose run --rm --no-deps app python -m fifa_pdf.cli --input-dir data/pdf/inbox --edition 2026
 	docker compose run --rm --no-deps app python -m fifa_pdf.publication --input-dir data/pdf/inbox --edition 2026
