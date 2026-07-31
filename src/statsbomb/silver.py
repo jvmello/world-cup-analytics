@@ -144,6 +144,25 @@ def build_silver_events(edition_year: int) -> pd.DataFrame:
     silver["substitution_replacement_id"] = _column_or_none(events, "substitution_replacement_id")
     silver["x"] = _column_or_none(events, "location").apply(lambda v: _get_list_value(v, 0))
     silver["y"] = _column_or_none(events, "location").apply(lambda v: _get_list_value(v, 1))
+    # Everything below feeds the per-90 aggregates in serving.py's build_match_player_rows
+    # (passes/duels/dribbles/defensive actions/pressures/goalkeeping) — previously read from
+    # bronze and then dropped here, leaving only goals/assists/shots/xg. See
+    # specs/020-statsbomb-portable-analytics's parity plan (rating/impact_score/club
+    # affiliation, TheStatsAPI-only, were cut instead of ported — see wc-player-identity-links).
+    silver["under_pressure"] = _column_or_none(events, "under_pressure")
+    silver["counterpress"] = _column_or_none(events, "counterpress")
+    silver["duel_type"] = _column_or_none(events, "duel_type")
+    silver["duel_outcome"] = _column_or_none(events, "duel_outcome")
+    silver["dribble_outcome"] = _column_or_none(events, "dribble_outcome")
+    silver["pass_length"] = _column_or_none(events, "pass_length")
+    silver["pass_outcome"] = _column_or_none(events, "pass_outcome")
+    silver["pass_cross"] = _column_or_none(events, "pass_cross")
+    silver["ball_recovery_offensive"] = _column_or_none(events, "ball_recovery_offensive")
+    silver["ball_recovery_recovery_failure"] = _column_or_none(events, "ball_recovery_recovery_failure")
+    silver["interception_outcome"] = _column_or_none(events, "interception_outcome")
+    silver["goalkeeper_type"] = _column_or_none(events, "goalkeeper_type")
+    silver["goalkeeper_outcome"] = _column_or_none(events, "goalkeeper_outcome")
+    silver["tactics"] = _column_or_none(events, "tactics")
 
     output_path = SILVER_BASE_PATH / "events" / f"edition_year={edition_year}.parquet"
     output_path.parent.mkdir(parents=True, exist_ok=True)

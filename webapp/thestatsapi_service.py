@@ -147,7 +147,7 @@ class TheStatsApiBronzeService:
         fixtures = self.match_items(year)
         standings = self.standings_by_group(year)
         match_details = self._all_match_details(year)
-        player_rows = self._aggregate_players(match_details, year)
+        player_rows = self._aggregate_players(match_details)
         team_rows = self.team_rows(year, standings, match_details)
         player_leaders = self.player_leaders(player_rows)
         team_leaders = self.team_leaders(team_rows)
@@ -598,7 +598,6 @@ class TheStatsApiBronzeService:
             "shots_on_target",
             "xg",
             "xa",
-            "rating",
             "photo_url",
             "photo_asset_path",
             "photo_credit",
@@ -827,7 +826,7 @@ class TheStatsApiBronzeService:
 
     def players(self, year: int) -> dict[str, Any]:
         details = self._all_match_details(year)
-        rows = self._aggregate_player_analytics(self._aggregate_players(details, year))
+        rows = self._aggregate_player_analytics(self._aggregate_players(details))
         shots = [shot for detail in details for shot in detail.get("shot_map", [])]
         return json_safe(
             {
@@ -843,7 +842,6 @@ class TheStatsApiBronzeService:
                     "xa": self._total(rows, "xa"),
                 },
                 "leaders": self.player_leaders(rows),
-                "players_by_club": self.players_by_club(rows),
                 "filters": {
                     "teams": sorted({row["team_name"] for row in rows if row.get("team_name")}),
                     "positions": sorted({row["position"] for row in rows if row.get("position")}),
@@ -953,7 +951,7 @@ class TheStatsApiBronzeService:
             }
         if scoped_players is None:
             scoped_players = self._aggregate_player_analytics(
-                self._aggregate_players(scoped_details, year)
+                self._aggregate_players(scoped_details)
             )
         summary = next((row for row in scoped_players if row.get("player_id") == player_id), None)
         if summary is None:
@@ -981,7 +979,7 @@ class TheStatsApiBronzeService:
                 "defensive_actions_per_90": "higher", "duels_won": "higher", "aerial_won": "higher", "tackles": "higher",
                 "interceptions": "higher", "clearances": "higher", "saves": "higher",
                 "saves_per_90": "higher", "goal_involvements": "higher",
-                "goal_involvements_per_90": "higher", "rating": "higher",
+                "goal_involvements_per_90": "higher",
             },
             benchmark_label,
         )
@@ -1021,7 +1019,7 @@ class TheStatsApiBronzeService:
 
     def profiles(self, year: int) -> dict[str, Any]:
         details = self._all_match_details(year)
-        players = self._aggregate_player_analytics(self._aggregate_players(details, year))
+        players = self._aggregate_player_analytics(self._aggregate_players(details))
         teams = self._curate_teams(
             self.team_rows(year, self.standings_by_group(year), details)
         )
@@ -1121,7 +1119,7 @@ class TheStatsApiBronzeService:
                 "team": curated_team,
                 "summary": curated_team,
                 "matches": matches,
-                "players": sorted(players, key=lambda row: (row.get("minutes_played") or 0, row.get("rating") or 0), reverse=True),
+                "players": sorted(players, key=lambda row: row.get("minutes_played") or 0, reverse=True),
                 "shots": shots,
                 "shot_map": shots,
                 "benchmarks": benchmarks,
@@ -1570,7 +1568,7 @@ class TheStatsApiBronzeService:
         reference = reference_distribution or build_reference_distribution(
             self._reference_player_rows(year)
         )
-        player_rows = self._enrich_match_players(player_rows, reference, match, penalties=self._penalties(shots_raw))
+        player_rows = self._enrich_match_players(player_rows, reference, match)
         for player in player_rows:
             player_id = player.get("player_id")
             player_name = player.get("player_name")
@@ -1614,7 +1612,6 @@ class TheStatsApiBronzeService:
             "comparison_bars": self._comparison_bars(match, stats_comparison),
             "match_story": self._match_story(match, stats_comparison, player_rows, shot_map),
             "lineups": self._lineups(lineups, self._jersey_numbers(year)),
-            "player_impacts": self._player_impacts(player_rows),
             "player_leaders": self.player_leaders(player_rows),
             "players": player_rows,
             "events": event_rows,
@@ -1640,19 +1637,6 @@ class TheStatsApiBronzeService:
         except (OSError, json.JSONDecodeError):
             return {}
         return payload if isinstance(payload, dict) else {"data": payload}
-
-    def _club_team_names(self, year: int) -> dict[str, str]:
-        names: dict[str, str] = {}
-        club_teams_root = self._root(year) / "club_teams"
-        if not club_teams_root.exists():
-            return names
-        for root in club_teams_root.glob("team_id=*"):
-            team_id = root.name.split("=", 1)[-1]
-            data = self._payload(root / "response.json").get("data")
-            name = data.get("name") if isinstance(data, dict) else None
-            if name:
-                names[team_id] = name
-        return names
 
     def _fixture(self, year: int, match_id: str) -> dict[str, Any]:
         for row in self.fixtures(year):
@@ -1947,12 +1931,10 @@ class TheStatsApiBronzeService:
                     "player_name": player.get("player_name"),
                     "team_id": player.get("team_id"),
                     "team_name": team_names.get(player.get("team_id")),
-                    "club_team_id": player.get("club_team_id"),
                     "position": player.get("position"),
                     "started": player.get("started"),
                     "played": player.get("played"),
                     "minutes_played": number(player.get("minutes_played")),
-                    "rating": number(player.get("rating")),
                     "goals": goals,
                     "shots": shots,
                     "shots_on_target": metric(shooting, "shots_on_target"),
@@ -1995,38 +1977,16 @@ class TheStatsApiBronzeService:
             )
         return rows
 
-    @staticmethod
-    def _impact_display_score(raw: Any) -> float | None:
-        """Soft knee above 85: keeps ordering but makes 100/100 rare — only an
-        exceptional raw score approaches the ceiling, instead of any 2-goal game
-        hitting a hard cap."""
-        value = number(raw)
-        if value is None:
-            return None
-        if value <= 85.0:
-            return round(max(0.0, value), 1)
-        return round(85.0 + 15.0 * (1.0 - math.exp(-(value - 85.0) / 30.0)), 1)
-
     def _enrich_match_players(
         self,
         players: list[dict[str, Any]],
         reference_distribution: dict[str, dict[str, dict[str, Any]]],
         match: dict[str, Any] | None = None,
-        penalties: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         if not players:
             return []
         home_team = (match or {}).get("home_team")
         away_team = (match or {}).get("away_team")
-        shootout = [kick for kick in penalties or [] if kick.get("phase") == "shootout"]
-        decisive_order = None
-        if shootout:
-            penalty_home = number((match or {}).get("penalty_home_score"))
-            penalty_away = number((match or {}).get("penalty_away_score"))
-            if penalty_home is not None and penalty_away is not None and penalty_home != penalty_away:
-                winner = home_team if penalty_home > penalty_away else away_team
-                winning_goals = [kick for kick in shootout if kick.get("team_name") == winner and kick.get("is_goal")]
-                decisive_order = winning_goals[-1].get("order") if winning_goals else None
         enriched = []
         for row in players:
             macroposition = radar_profile_group(row)
@@ -2035,144 +1995,19 @@ class TheStatsApiBronzeService:
                 reference_distribution,
                 macroposition,
             )
-            impact = self._match_impact(row, match or {})
             team_name = row.get("team_name")
-            # Shootout context: converted/decisive kicks, keeper saves and misses
-            # weigh on top of the open-play score.
-            if shootout:
-                own_kicks = [kick for kick in shootout if kick.get("player_id") == row.get("player_id")]
-                extra, extra_reasons = 0.0, []
-                for kick in own_kicks:
-                    if kick.get("is_goal"):
-                        extra += 6.0
-                        extra_reasons.append("cobrança convertida na disputa")
-                        if kick.get("order") == decisive_order:
-                            extra += 14.0
-                            extra_reasons.append("cobrança decisiva")
-                    else:
-                        extra -= 6.0
-                        extra_reasons.append("perdeu cobrança na disputa")
-                if macroposition == "Goleiro":
-                    saved = sum(
-                        1 for kick in shootout
-                        if kick.get("team_name") not in (None, team_name)
-                        and str(kick.get("result") or "").lower() == "save"
-                    )
-                    if saved:
-                        extra += saved * 12.0
-                        extra_reasons.append(f"{saved} {'defesa' if saved == 1 else 'defesas'} na disputa")
-                if extra or extra_reasons:
-                    impact = {
-                        **impact,
-                        "score": round(max(0.0, float(impact.get("score") or 0) + extra), 1),
-                        "reasons": (extra_reasons + list(impact.get("reasons") or []))[:3],
-                    }
             opponent_name = away_team if team_name == home_team else home_team if team_name == away_team else None
             enriched.append(
                 {
                     **row,
                     "macroposition": macroposition,
-                    "impact_score": self._impact_display_score(impact.get("score")),
-                    "impact_category": impact.get("category"),
-                    "impact_reasons": impact.get("reasons", []),
                     "profile_score": analytics.get("profile_score"),
                     "radar": analytics.get("radar", []),
                     "radar_dimensions": analytics.get("dimensions", {}),
-                    "impact_summary": self._player_impact_summary(impact),
                     "opponent_name": opponent_name,
                 }
             )
-        return sorted(enriched, key=lambda item: item.get("impact_score") or 0, reverse=True)
-
-    @staticmethod
-    def _player_impact_summary(impact: dict[str, Any]) -> str | None:
-        score = impact.get("score")
-        if score is None:
-            return None
-        reasons = impact.get("reasons") or []
-        detail = " · ".join(reasons[:3])
-        return f"{impact.get('category')}: {score:.1f}/100{f' · {detail}' if detail else ''}."
-
-    @staticmethod
-    def _match_impact(row: dict[str, Any], match: dict[str, Any]) -> dict[str, Any]:
-        """Score decisive match actions without reusing the positional radar percentile."""
-        value = lambda key: float(number(row.get(key)) or 0)
-        role = str(row.get("macroposition") or macroposition_for(row.get("position")))
-        minutes = value("minutes_played")
-        if minutes <= 0 and value("rating") <= 0:
-            return {"score": 0.0, "category": "Participação", "reasons": []}
-
-        rating = value("rating")
-        score = max(0.0, min(38.0, (rating - 5.0) * 10.0))
-        goals = value("goals")
-        assists = value("assists")
-        xg = value("xg")
-        xa = value("xa")
-        shots_on_target = value("shots_on_target")
-        key_passes = value("key_passes")
-        defensive_actions = sum(value(key) for key in ("tackles", "interceptions", "clearances", "recoveries"))
-        duels = value("duels_won")
-
-        if role == "Goleiro":
-            team = row.get("team_name")
-            home = match.get("home_team")
-            conceded = value("goals_conceded")
-            if not row.get("goals_conceded") and team in {home, match.get("away_team")}:
-                conceded = float(match.get("away_score") or 0) if team == home else float(match.get("home_score") or 0)
-            saves = value("saves")
-            score = max(0.0, min(24.0, (rating - 5.0) * 8.0))
-            score += saves * 6.0 + min(defensive_actions * 0.8, 5.0)
-            score += min(value("accurate_passes") * 0.08, 3.0)
-            if minutes > 0 and conceded == 0:
-                score += 8.0
-            score -= conceded * 6.0
-            reasons = []
-            if saves:
-                reasons.append(f"{saves:g} {'defesa' if saves == 1 else 'defesas'}")
-            if conceded == 0 and minutes > 0:
-                reasons.append("sem sofrer gol")
-            if defensive_actions:
-                reasons.append(f"{defensive_actions:g} ações defensivas")
-            return {
-                "score": round(max(0.0, score), 1),
-                "category": "Destaque defensivo",
-                "reasons": reasons[:3],
-            }
-
-        score += goals * 24.0 + assists * 18.0 + xg * 8.0 + xa * 12.0
-        score += shots_on_target * 2.5 + key_passes * 2.0
-        if role in {"Zagueiro", "Lateral/Ala"}:
-            score += defensive_actions * 1.5 + duels * 0.7 + min(value("accurate_passes") * 0.06, 4.0)
-        elif role == "Volante/Meio-campista":
-            score += defensive_actions * 1.0 + duels * 0.6 + min(value("accurate_passes") * 0.08, 5.0)
-        else:
-            score += duels * 0.4 + value("successful_dribbles") * 0.8
-
-        reasons = []
-        candidates = [
-            (goals > 0, f"{goals:g} {'gol' if goals == 1 else 'gols'}"),
-            (assists > 0, f"{assists:g} {'assistência' if assists == 1 else 'assistências'}"),
-            (xg > 0, f"{xg:g} xG"),
-            (xa > 0, f"{xa:g} xA"),
-            (shots_on_target > 0, f"{shots_on_target:g} no alvo"),
-            (key_passes > 0, f"{key_passes:g} passes para finalização"),
-            (defensive_actions > 0, f"{defensive_actions:g} ações defensivas"),
-            (duels > 0, f"{duels:g} duelos vencidos"),
-        ]
-        reasons.extend(label for available, label in candidates if available)
-        if goals or assists:
-            category = "Decisivo"
-        elif xg or xa or shots_on_target or key_passes:
-            category = "Destaque ofensivo"
-        elif role in {"Zagueiro", "Lateral/Ala"}:
-            category = "Destaque defensivo"
-        else:
-            category = "Destaque da partida"
-        return {
-            "score": round(max(0.0, score), 1),
-            "category": category,
-            "reasons": reasons[:3],
-        }
+        return sorted(enriched, key=lambda item: item.get("profile_score") or 0, reverse=True)
 
     PROGNOSIS_METRICS = (
         ("goals_per_game", "Gols por jogo"),
@@ -2372,42 +2207,6 @@ class TheStatsApiBronzeService:
                 f"com {cls._pt_br_number(top_shot.get('xg'))} xG aos {int(number(top_shot.get('minute')) or 0)}'."
             )
         return lines
-
-    @staticmethod
-    def _player_impacts(players: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return sorted(
-            [
-                {
-                    "player_id": row.get("player_id"),
-                    "player_name": row.get("player_name"),
-                    "team_id": row.get("team_id"),
-                    "team_name": row.get("team_name"),
-                    "position": row.get("position"),
-                    "resolved_position": row.get("resolved_position"),
-                    "macroposition": row.get("macroposition"),
-                    "impact_score": row.get("impact_score"),
-                    "impact_category": row.get("impact_category"),
-                    "impact_reasons": row.get("impact_reasons"),
-                    "impact_summary": row.get("impact_summary"),
-                    "radar": row.get("radar"),
-                    "goals": row.get("goals"),
-                    "xg": row.get("xg"),
-                    "xa": row.get("xa"),
-                    "shots": row.get("shots"),
-                    "key_passes": row.get("key_passes"),
-                    "accurate_passes": row.get("accurate_passes"),
-                    "pass_accuracy": row.get("pass_accuracy"),
-                    "tackles": row.get("tackles"),
-                    "interceptions": row.get("interceptions"),
-                    "duels_won": row.get("duels_won"),
-                    "rating": row.get("rating"),
-                }
-                for row in players
-                if row.get("impact_score") is not None
-            ],
-            key=lambda item: item.get("impact_score") or 0,
-            reverse=True,
-        )
 
     def _events(
         self,
@@ -3079,11 +2878,6 @@ class TheStatsApiBronzeService:
 
     @staticmethod
     def _merge_player_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
-        chronological_rows = sorted(rows, key=lambda row: str(row.get("_match_date") or "9999"))
-        origin_club_team_id = next(
-            (row.get("club_team_id") for row in chronological_rows if row.get("club_team_id")),
-            None,
-        )
         active_rows = [
             row for row in rows
             if float(row.get("minutes_played") or 0) > 0
@@ -3092,7 +2886,6 @@ class TheStatsApiBronzeService:
         aggregate_rows = active_rows or rows
         first = aggregate_rows[0].copy()
         first.pop("_match_date", None)
-        first["club_team_id"] = origin_club_team_id
         sum_metrics = (
             "minutes_played", "goals", "assists", "shots", "shots_on_target",
             "shots_off_target", "blocked_shots", "xg", "np_xg", "xa",
@@ -3108,12 +2901,6 @@ class TheStatsApiBronzeService:
             first[metric] = round(sum(values), 3) if values else None
         first["games"] = len(active_rows)
         first["played"] = bool(active_rows)
-        ratings = [
-            float(row["rating"])
-            for row in active_rows
-            if row.get("rating") is not None and float(row.get("rating") or 0) > 0
-        ]
-        first["rating"] = round(sum(ratings) / len(ratings), 2) if ratings else None
         first["pass_accuracy"] = (
             round(float(first["accurate_passes"]) / float(first["passes"]) * 100, 1)
             if first.get("accurate_passes") is not None and first.get("passes") else None
@@ -3152,8 +2939,7 @@ class TheStatsApiBronzeService:
         first.update(summarize_tournament_positions(active_rows))
         return first
 
-    def _aggregate_players(self, details: list[dict[str, Any]], year: int) -> list[dict[str, Any]]:
-        club_names = self._club_team_names(year)
+    def _aggregate_players(self, details: list[dict[str, Any]]) -> list[dict[str, Any]]:
         grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for detail in details:
             match_date = detail.get("match", {}).get("match_date")
@@ -3161,8 +2947,6 @@ class TheStatsApiBronzeService:
                 if player.get("player_id"):
                     grouped[player["player_id"]].append({**player, "_match_date": match_date})
         merged = [self._merge_player_rows(rows) for rows in grouped.values()]
-        for row in merged:
-            row["club_name"] = club_names.get(str(row["club_team_id"])) if row.get("club_team_id") else None
         return sorted(merged, key=lambda row: (row.get("goals") or 0, row.get("xg") or 0), reverse=True)
 
     def _curate_players(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -3217,7 +3001,6 @@ class TheStatsApiBronzeService:
                 {
                     **row,
                     "macroposition": macroposition,
-                    "impact_score": analytics.get("profile_score"),
                     "profile_score": analytics.get("profile_score"),
                     "radar": analytics.get("radar", []),
                     "radar_dimensions": analytics.get("dimensions", {}),
@@ -3505,8 +3288,8 @@ class TheStatsApiBronzeService:
         # Full rankings (no top-10 cap): the UI shows Top 5 and opens the whole list on demand.
         # Count-like metrics drop zero rows so the "complete ranking" ends where the stat ends;
         # signed/average metrics keep every measured player.
-        metrics = ("goals", "xg", "shots", "shots_on_target", "xg_per_shot", "goals_minus_xg", "assists", "rating")
-        keep_zero = {"goals_minus_xg", "rating"}
+        metrics = ("goals", "xg", "shots", "shots_on_target", "xg_per_shot", "goals_minus_xg", "assists")
+        keep_zero = {"goals_minus_xg"}
         # Top scorers is the one ranking where ties are common enough to need a tiebreak:
         # most assists first, then fewest minutes played (both read as "reverse=True", so
         # minutes is negated to turn "fewer wins" into "higher sorts first" like the rest).
@@ -3533,21 +3316,6 @@ class TheStatsApiBronzeService:
             )
             for metric in metrics
         }
-
-    @staticmethod
-    def players_by_club(players: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        # club_name is the club the player was called up from for the World Cup
-        # (club_team_id of their earliest tournament match — see _merge_player_rows),
-        # not any club they may have since transferred to.
-        counts: dict[str, int] = defaultdict(int)
-        for row in players:
-            club_name = row.get("club_name")
-            if club_name:
-                counts[club_name] += 1
-        return sorted(
-            ({"club_name": name, "players": count} for name, count in counts.items()),
-            key=lambda row: (-row["players"], row["club_name"]),
-        )
 
     @staticmethod
     def team_leaders(teams: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:

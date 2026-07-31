@@ -97,6 +97,52 @@ def test_silver_build_shots_from_stringified_bronze_location(tmp_path: Path, mon
     assert bool(row["is_goal"]) is True
 
 
+def test_silver_events_keeps_fields_needed_for_per90_aggregates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regression: build_silver_events used to drop these bronze columns entirely
+    # (only goals/assists/shots/xg survived to gold) — they feed the pass/duel/
+    # dribble/defensive/pressure/goalkeeping aggregates in serving.py's
+    # build_match_player_rows (see wc-player-identity-links / the StatsBomb
+    # analytics-parity plan).
+    monkeypatch.setattr(silver, "BRONZE_BASE_PATH", tmp_path / "bronze")
+    monkeypatch.setattr(silver, "SILVER_BASE_PATH", tmp_path / "silver")
+
+    events = pd.DataFrame(
+        [
+            {
+                "id": "ev1", "match_id": "1", "type": "Pass", "team_id": 10, "team": "Brazil",
+                "player_id": 100, "player": "Neymar", "location": "[60.0, 40.0]",
+                "minute": 12, "second": 5,
+                "under_pressure": True, "counterpress": False,
+                "duel_type": "Tackle", "duel_outcome": "Won",
+                "dribble_outcome": "Complete",
+                "pass_length": 22.4, "pass_outcome": None, "pass_cross": True,
+                "ball_recovery_offensive": True, "ball_recovery_recovery_failure": False,
+                "interception_outcome": "Won",
+                "goalkeeper_type": "Shot Saved", "goalkeeper_outcome": "Success",
+                "tactics": {"formation": "4-3-3"},
+            }
+        ]
+    )
+    (tmp_path / "bronze/2022").mkdir(parents=True)
+    events.to_parquet(tmp_path / "bronze/2022/events.parquet", index=False)
+
+    result = silver.build_silver_events(2022)
+
+    row = result.iloc[0]
+    assert bool(row["under_pressure"]) is True
+    assert row["duel_type"] == "Tackle"
+    assert row["duel_outcome"] == "Won"
+    assert row["dribble_outcome"] == "Complete"
+    assert row["pass_length"] == 22.4
+    assert bool(row["pass_cross"]) is True
+    assert bool(row["ball_recovery_offensive"]) is True
+    assert bool(row["ball_recovery_recovery_failure"]) is False
+    assert row["interception_outcome"] == "Won"
+    assert row["goalkeeper_type"] == "Shot Saved"
+    assert row["goalkeeper_outcome"] == "Success"
+    assert row["tactics"] == {"formation": "4-3-3"}
+
+
 def _sample_silver(tmp_path: Path) -> None:
     # match_id is an int column throughout (matching real bronze/silver data,
     # not a string) — that's load-bearing for the regression below: mixing

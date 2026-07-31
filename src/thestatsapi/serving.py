@@ -188,8 +188,6 @@ def _match_player_rows(year: int, details: list[dict[str, Any]]) -> list[dict[st
                     "xg": number(player.get("xg")),
                     "xa": number(player.get("xa")),
                     "shots": number(player.get("shots")),
-                    "rating": number(player.get("rating")),
-                    "impact_score": number(player.get("impact_score")),
                     "stats": player,
                 }
             )
@@ -241,7 +239,7 @@ def _player_scope_rows(
         if not scoped_details:
             continue
         players = service._aggregate_player_analytics(
-            service._aggregate_players(scoped_details, year)
+            service._aggregate_players(scoped_details)
         )
         rows.extend(_player_rows(year, scope, players))
     return rows
@@ -271,8 +269,6 @@ def _player_rows(year: int, scope: str, players: list[dict[str, Any]]) -> list[d
                 "xg": number(player.get("xg")),
                 "xa": number(player.get("xa")),
                 "shots": number(player.get("shots")),
-                "rating": number(player.get("rating")),
-                "impact_score": number(player.get("impact_score") or player.get("profile_score")),
                 "radar": player.get("radar") or [],
                 "radar_dimensions": player.get("radar_dimensions") or {},
                 "benchmarks": player.get("benchmarks") or {},
@@ -534,7 +530,7 @@ def _iter_api_payload_rows(
     }
     scoped_players_cache: dict[str, list[dict[str, Any]]] = {
         scope: service._aggregate_player_analytics(
-            service._aggregate_players(scoped_details, year)
+            service._aggregate_players(scoped_details)
         )
         for scope, scoped_details in scope_details.items()
         if scoped_details
@@ -577,7 +573,7 @@ def _iter_api_payload_rows(
         if match_id not in match_scope_cache:
             match_detail = detail_by_match_id.get(match_id)
             match_scope_cache[match_id] = service._aggregate_player_analytics(
-                service._aggregate_players([match_detail] if match_detail else [], year)
+                service._aggregate_players([match_detail] if match_detail else [])
             )
         yield add(
             "player_detail",

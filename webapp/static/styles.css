@@ -382,9 +382,6 @@ tbody tr:last-child td { border-bottom: 0; }
 .overview-disclosure summary strong { color: var(--muted); }
 .overview-disclosure[open] summary { border-bottom: 1px solid var(--line); }
 .comparison-stack-secondary { width: 100%; border: 0; box-shadow: none; }
-.section-intro { margin: 0 0 14px; color: var(--muted); font-size: 12px; line-height: 1.5; }
-.impact-role { margin-bottom: 14px !important; }
-.impact-metrics { margin: 12px 0 0 !important; color: var(--ink) !important; font-weight: 800; }
 .finalizations-stack { display: grid; gap: 30px; }
 .finalizations-panel + .finalizations-panel { border-top: 1px solid var(--line); padding-top: 28px; }
 .subsection-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
@@ -424,7 +421,6 @@ tbody tr:last-child td { border-bottom: 0; }
 .player-metrics-table tbody tr { cursor: pointer; }
 .player-metrics-table tbody tr.is-selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .is-player-interactive { cursor: pointer; }
-.impact-card.is-player-interactive:hover, .impact-card.is-player-interactive:focus-visible,
 .lineup-list li.is-player-interactive:hover, .lineup-list li.is-player-interactive:focus-visible {
   border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
@@ -435,7 +431,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .player-detail-card { min-width: 0; border: 1px solid var(--line); padding: 22px; background: var(--surface); position: sticky; top: 20px; }
 .player-detail-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; margin-bottom: 18px; }
 .player-detail-head h3 { margin: 0 0 10px; font: 750 28px/1 Georgia, serif; }
-.impact-score { color: var(--accent); font: 850 30px/1 Georgia, serif; white-space: nowrap; }
+.player-detail-score { color: var(--accent); font: 850 30px/1 Georgia, serif; white-space: nowrap; }
 .player-summary { margin: 14px 0 18px; color: var(--muted); line-height: 1.55; }
 .player-detail-action { width: 100%; margin: 0 0 18px; }
 .player-name-button { border: 0; padding: 0; background: transparent; color: var(--ink); cursor: pointer; font: inherit; font-weight: 850; text-align: left; text-decoration: none; }
@@ -519,8 +515,6 @@ tbody tr:last-child td { border-bottom: 0; }
 .player-modal-tab-content .player-modal-section:first-child { border-top: 0; }
 .player-modal-notes { margin: 0; padding: 22px 26px 26px; background: var(--surface-2); }
 .player-modal-notes p { margin: 7px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
-.impact-card { display: grid; align-content: start; }
-.impact-inline-score { color: var(--accent); font: 850 28px/1 Georgia, serif; }
 .section-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -1497,47 +1491,6 @@ body .player-detail-head h3 {
   letter-spacing: 0;
 }
 
-/* impact_score has no StatsBomb equivalent (no proprietary per-match rating
-   in the open data) — stays 2026-exclusive rather than styling a metric
-   that's always null for every other edition. */
-body[data-skin="2026"] .impact-score,
-body[data-skin="2026"] .impact-inline-score {
-  font-family: var(--wc26-display-font);
-  font-stretch: normal;
-  font-weight: 900;
-  letter-spacing: 0;
-}
-
-body .impact-card {
-  border-color: color-mix(in srgb, var(--score-pill-bg) 44%, transparent);
-}
-
-body .impact-card::after {
-  content: "";
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  left: -1px;
-  height: 3px;
-  background: var(--wc26-gradient-main);
-}
-
-body .impact-card .card-kicker {
-  width: fit-content;
-  border: 1px solid var(--score-pill-bg);
-  border-radius: 999px;
-  padding: 5px 8px;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  color: var(--score-pill-bg);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 18%, transparent);
-}
-
-body[data-skin="2026"] .impact-inline-score,
-body[data-skin="2026"] .impact-score {
-  color: var(--score-pill-bg);
-  text-shadow: 0 0 12px color-mix(in srgb, var(--score-pill-bg) 25%, transparent);
-}
-
 body .clickable-card:hover,
 body .clickable-card:focus-visible {
   border-color: color-mix(in srgb, var(--accent) 72%, transparent);
@@ -1551,12 +1504,6 @@ body .player-metrics-table tbody tr:hover {
 body .player-metrics-table tbody tr.is-selected {
   background: color-mix(in srgb, var(--score-pill-bg) 9%, transparent);
   box-shadow: inset 3px 0 0 var(--score-pill-bg);
-}
-
-body .impact-card.is-player-interactive:hover,
-body .impact-card.is-player-interactive:focus-visible {
-  border-color: color-mix(in srgb, var(--score-pill-bg) 78%, transparent);
-  box-shadow: var(--score-pill-bg), var(--shadow);
 }
 
 body .lineup-list li.is-player-interactive:hover,
@@ -4541,8 +4488,7 @@ body .card::after,
 body .chart-card::after,
 body .lineup-card::after,
 body .event-timeline::after,
-body .match-score-card::after,
-body .impact-card::after {
+body .match-score-card::after {
   height: 2px;
   background: var(--wc26-gradient-main);
   opacity: .82;
@@ -4576,9 +4522,7 @@ body .profile-selector-results button.is-selected {
 }
 
 body .clickable-card:hover,
-body .clickable-card:focus-visible,
-body .impact-card.is-player-interactive:hover,
-body .impact-card.is-player-interactive:focus-visible {
+body .clickable-card:focus-visible {
   border-color: color-mix(in srgb, var(--score-pill-bg) 55%, transparent);
   background: var(--surface-2);
   box-shadow: var(--shadow);
@@ -5304,8 +5248,7 @@ body .knockout-round:nth-child(4n + 3) > header { border-top: 3px solid var(--sc
 body .knockout-round:nth-child(4n + 4) > header { border-top: 3px solid var(--accent); }
 
 body .score-pill,
-body .impact-score,
-body .impact-inline-score,
+body .player-detail-score,
 body .home-match-score {
   text-shadow: none;
 }
@@ -6863,8 +6806,6 @@ body[data-page="competition"] .group-jump-row { display: flex; flex-wrap: wrap; 
 body[data-page="competition"] .group-jump-row button { border: 1px solid rgba(255,255,255,.14); border-radius: 999px; background: transparent; color: var(--ink); font-size: 10px; font-weight: 800; padding: 4px 10px; cursor: pointer; }
 body[data-page="competition"] .group-jump-row button:hover, body[data-page="competition"] .group-jump-row button:focus-visible { border-color: var(--score-pill-bg); color: var(--score-pill-bg); outline: none; }
 body[data-page="competition"] .groups-digest { margin: 0 0 10px; color: var(--muted); font-size: 11px; }
-
-body .impact-max-note { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; }
 
 /* Competição: structural summary strip */
 body[data-page="competition"] .competition-structural-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 0 0 16px; border: 1px solid rgba(255,255,255,.1); border-radius: 6px; padding: 12px 14px; background: var(--surface); }

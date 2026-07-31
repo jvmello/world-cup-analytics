@@ -2,10 +2,21 @@
 
 Mirrors `thestatsapi.serving`'s shape (`GoldServingBuild` with the same
 `TABLE_COLUMNS`), but maps StatsBomb's event-level data instead of
-TheStatsAPI's already-curated analytics. Structural parity, not analytical
-parity: fields TheStatsAPI computes that have no StatsBomb equivalent in the
-free open-data tier (rating, impact_score, xa, resolved_position, radar,
-benchmarks) are left NULL/empty rather than approximated.
+TheStatsAPI's already-curated analytics. `rating`/`impact_score`/`xa` have no
+StatsBomb equivalent and stay NULL (same as 2026, where they were cut
+entirely — see the rating/impact_score-cut plan). `resolved_position`,
+`benchmark_position` (both scopes) and `radar`/`radar_dimensions`
+(`players_agg` only, mirroring where TheStatsAPI actually materializes them
+too — its own per-match `benchmark_position`/radar stay unset, only the
+edition-wide aggregate gets them) ARE populated here: StatsBomb's lineup data
+already carries a real position per player (e.g. "Right Center Back"), more
+reliable than TheStatsAPI's own statistical inference from coarse G/D/M/F
+codes, so `_STATSBOMB_POSITION_TO_ROLE` below just translates StatsBomb's
+vocabulary into the same Portuguese role labels `webapp.player_positions`
+already knows how to bucket — no per-match position inference needed. Team
+radar/benchmarks stay out of scope (needs per-game team aggregates —
+`average_possession`, `recoveries_per_game`, etc. — this module's
+`teams_agg` builder doesn't compute yet).
 
 No `api_payloads` are generated here (`GoldServingBuild.api_payloads` stays
 empty and no factory is passed to `replace_year`) — `DataService`'s dynamic
@@ -14,7 +25,7 @@ when `gold.api_payloads` actually has rows for an edition, so these editions
 naturally fall through to the existing frame-based rendering path (extended
 in `webapp/data_service.py` to also read the Postgres substrate this module
 writes, alongside the older all-parquet 1958-2018 tables). Replicating the
-full 2026 payload system would mean re-deriving radar/percentile/narrative
+full 2026 payload system would mean re-deriving the per-match narrative/JSON
 machinery TheStatsAPI's curated data was built for — not worth it for a
 structural read of open event data.
 """
@@ -29,11 +40,98 @@ import pandas as pd
 
 from gold_schema import GoldServingBuild, GoldServingRepository, GOLD_TABLES
 from webapp.kit_colors import kits_for
+from webapp.player_analytics import build_reference_distribution, calculate_player_radar
+from webapp.player_positions import assign_benchmark_cohorts, radar_profile_group
 from webapp.thestatsapi_service import number
 
 from .config import SEASONS_BY_YEAR, StatsBombSeason, WORLD_CUP_SEASONS
 
 SILVER_BASE_PATH = Path("data/silver/world_cup")
+
+# StatsBomb's lineup `positions` stints use these 23 canonical labels (plus an
+# empty string for players who never got a position stint recorded, e.g. an
+# unused substitute) — translated to the same Portuguese role vocabulary
+# `webapp.player_positions.FORMATION_SLOTS`/`ROLE_LABELS` already bucket into
+# macropositions and benchmark cohorts, so no new classification logic is
+# needed downstream, just this one vocabulary translation.
+_STATSBOMB_POSITION_TO_ROLE: dict[str, str] = {
+    "Goalkeeper": "Goleiro",
+    "Center Back": "Zagueiro",
+    "Left Center Back": "Zagueiro",
+    "Right Center Back": "Zagueiro",
+    "Left Back": "Lateral esquerdo",
+    "Right Back": "Lateral direito",
+    "Left Wing Back": "Ala esquerdo",
+    "Right Wing Back": "Ala direito",
+    "Center Defensive Midfield": "Volante",
+    "Left Defensive Midfield": "Volante",
+    "Right Defensive Midfield": "Volante",
+    "Center Midfield": "Meio-campista central",
+    "Left Center Midfield": "Meio-campista central",
+    "Right Center Midfield": "Meio-campista central",
+    "Left Midfield": "Meia lateral esquerdo",
+    "Right Midfield": "Meia lateral direito",
+    "Center Attacking Midfield": "Meia ofensivo",
+    "Left Attacking Midfield": "Meia ofensivo",
+    "Right Attacking Midfield": "Meia ofensivo",
+    "Left Wing": "Ponta esquerda",
+    "Right Wing": "Ponta direita",
+    "Center Forward": "Centroavante",
+    "Left Center Forward": "Segundo atacante",
+    "Right Center Forward": "Segundo atacante",
+}
+
+
+def _statsbomb_role_for(position: Any) -> str | None:
+    return _STATSBOMB_POSITION_TO_ROLE.get(str(position or "").strip())
+
+
+def _with_position_analytics(rows: list[dict[str, Any]], *, compute_radar: bool) -> list[dict[str, Any]]:
+    """Shared by match_players (resolved_position only) and players_agg
+    (resolved_position + benchmark_position + radar, edition-wide) — see the
+    module docstring for why match scope stops short of benchmark/radar."""
+    tagged = []
+    for row in rows:
+        role = _statsbomb_role_for(row.get("position"))
+        tagged.append({
+            **row,
+            "primary_inferred_role": role,
+            "role_confidence": "high" if role else None,
+            "resolved_position": role,
+        })
+    if not compute_radar:
+        return tagged
+
+    cohort_rows = assign_benchmark_cohorts(tagged)
+    # `build_reference_distribution` decides goalkeeper-vs-outfield per row via
+    # `macroposition_for(row["position"])`, which only understands TheStatsAPI's
+    # coarse G/D/M/F codes — StatsBomb's raw position labels ("Center Back",
+    # "Right Wing"...) would silently misclassify almost every outfield role
+    # as an attacker there (only "Goalkeeper" happens to match), so the
+    # already-resolved Portuguese role stands in for "position" for this one
+    # lookup; the row's real "position" (StatsBomb's own label) is untouched
+    # everywhere else, including in the rows returned below.
+    reference_rows = [
+        {**row, "position": row.get("primary_inferred_role") or row.get("position")}
+        for row in cohort_rows
+    ]
+    reference = build_reference_distribution(reference_rows)
+    enriched = []
+    for row in cohort_rows:
+        macroposition = row.get("radar_profile_group") or radar_profile_group(row)
+        analytics = calculate_player_radar(
+            row,
+            reference,
+            macroposition,
+            reference_key=row.get("benchmark_position"),
+        )
+        enriched.append({
+            **row,
+            "radar": analytics.get("radar", []),
+            "radar_dimensions": analytics.get("dimensions", {}),
+        })
+    return enriched
+
 
 # StatsBomb's 2023 Women's World Cup matches carry `home_team_group`/
 # `away_team_group` as null for every row (columns exist, values don't) —
@@ -141,6 +239,112 @@ def _team_id_for(context: dict[str, Any], team_name: Any) -> str | None:
     return None
 
 
+def _player_key(match_id: Any, player_id: Any) -> tuple[str, str] | None:
+    # `player_id` reads back as float64 from events/shots (some rows have no
+    # player, e.g. tactical events — enough NaNs in the column to promote the
+    # whole dtype), but as int64 from lineups (always present there). Left
+    # unnormalized, `str(player_id)` produces "15623.0" on one side and
+    # "15623" on the other — every key lookup would silently miss, zeroing
+    # out every per-90 metric for every player.
+    if pd.isna(player_id) or pd.isna(match_id):
+        return None
+    return (str(int(match_id)), str(int(player_id)))
+
+
+def _grouped_event_counts(events: pd.DataFrame, mask: "pd.Series[bool]") -> dict[tuple[str, str], int]:
+    """Counts of events[mask], one count per (match_id, player_id) — same key
+    shape as goals_by_key/shots_by_key/assists_by_key below, so every per-90
+    metric merges into build_match_player_rows the same way."""
+    if events.empty:
+        return {}
+    subset = events[mask]
+    if subset.empty:
+        return {}
+    counts: dict[tuple[str, str], int] = {}
+    for _, row in subset.iterrows():
+        key = _player_key(row.get("match_id"), row.get("player_id"))
+        if key is None:
+            continue
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _string_contains(series: "pd.Series[Any]", *needles: str) -> "pd.Series[bool]":
+    lowered = series.astype(str).str.lower()
+    result = pd.Series(False, index=series.index)
+    for needle in needles:
+        result = result | lowered.str.contains(needle.lower(), na=False)
+    return result
+
+
+def _event_per90_aggregates(events: pd.DataFrame) -> dict[str, dict[tuple[str, str], int]]:
+    """Per-(match_id, player_id) counts for every metric build_match_player_rows
+    adds beyond goals/assists/shots/xg — passing, duels, dribbles, defensive
+    actions, pressing, goalkeeping. Reads the columns silver.py's
+    build_silver_events started carrying through for exactly this purpose.
+
+    Best-effort readings of StatsBomb's own event taxonomy, not official stats
+    (same "editorial reading" caveat this app already applies to xG/percentiles):
+    - `duels_won` matches on `duel_type == "Tackle"` with `duel_outcome`
+      containing "won" or "success" (StatsBomb's outcome strings for a won
+      tackle vary: "Won", "Success In Play", "Success Out"). Deliberately
+      excludes `duel_type == "Aerial Lost"` (StatsBomb's own label for "this
+      was an aerial duel", regardless of who actually won it) — confirmed
+      empirically against real 2022 data that `duel_outcome` is NEVER
+      populated for that duel_type (100% NaN), so an aerial win/loss split
+      isn't computable from this field at all; a would-be `aerial_won` metric
+      was attempted and dropped for this reason, not deferred by choice.
+    - `recoveries` excludes recoveries flagged `ball_recovery_recovery_failure`
+      (StatsBomb's own flag for "the recovery attempt failed").
+    - `saves` matches `goalkeeper_type` containing "saved".
+    Deferred (not attempted here — too ambiguous or need more silver work to
+    do properly): `big_chances_created`, `long_pass_accuracy`,
+    `pressured_pass_accuracy`, `final_third_pressures`, `xa`, `formation`,
+    `aerial_won` (see above — not just deferred, confirmed not derivable).
+    """
+    if events.empty or "event_type" not in events.columns:
+        return {}
+    event_type = events["event_type"].astype(str)
+
+    aggregates: dict[str, dict[tuple[str, str], int]] = {}
+    aggregates["passes"] = _grouped_event_counts(events, event_type.eq("Pass"))
+    if "pass_outcome" in events.columns:
+        aggregates["accurate_passes"] = _grouped_event_counts(
+            events, event_type.eq("Pass") & events["pass_outcome"].isna()
+        )
+    if "pass_shot_assist" in events.columns:
+        aggregates["key_passes"] = _grouped_event_counts(
+            events, event_type.eq("Pass") & events["pass_shot_assist"].fillna(False).astype(bool)
+        )
+    if "duel_outcome" in events.columns and "duel_type" in events.columns:
+        tackle_mask = event_type.eq("Duel") & events["duel_type"].astype(str).eq("Tackle")
+        aggregates["duels_won"] = _grouped_event_counts(
+            events, tackle_mask & _string_contains(events["duel_outcome"], "won", "success")
+        )
+    if "dribble_outcome" in events.columns:
+        aggregates["successful_dribbles"] = _grouped_event_counts(
+            events, event_type.eq("Dribble") & events["dribble_outcome"].astype(str).eq("Complete")
+        )
+    aggregates["tackles"] = _grouped_event_counts(events, event_type.eq("Duel") & events.get("duel_type", pd.Series(dtype=object)).astype(str).eq("Tackle"))
+    aggregates["interceptions"] = _grouped_event_counts(events, event_type.eq("Interception"))
+    aggregates["clearances"] = _grouped_event_counts(events, event_type.eq("Clearance"))
+    if "ball_recovery_recovery_failure" in events.columns:
+        aggregates["recoveries"] = _grouped_event_counts(
+            events,
+            event_type.eq("Ball Recovery") & ~events["ball_recovery_recovery_failure"].fillna(False).astype(bool),
+        )
+    if "goalkeeper_type" in events.columns:
+        aggregates["saves"] = _grouped_event_counts(
+            events, event_type.eq("Goal Keeper") & _string_contains(events["goalkeeper_type"], "saved")
+        )
+    aggregates["pressures"] = _grouped_event_counts(events, event_type.eq("Pressure"))
+    if "counterpress" in events.columns:
+        aggregates["counterpressures"] = _grouped_event_counts(
+            events, events["counterpress"].fillna(False).astype(bool)
+        )
+    return aggregates
+
+
 def build_match_rows(
     edition_year: int,
     matches: pd.DataFrame,
@@ -244,24 +448,11 @@ def build_match_player_rows(
     context = _match_context(edition_year, matches)
     match_end = _match_end_minutes(events)
 
-    # `player_id` reads back as float64 from events/shots (some rows have no
-    # player, e.g. tactical events — enough NaNs in the column to promote the
-    # whole dtype), but as int64 from lineups (always present there). Left
-    # unnormalized, `str(player_id)` produces "15623.0" on one side and
-    # "15623" on the other — every key lookup below would silently miss,
-    # zeroing out goals/assists/shots/xg for every player. `match_id` needs
-    # the same int() guard for a subtler reason: `grouped` below is a
-    # `groupby().agg()` result with *only* numeric columns, and
-    # `DataFrame.iterrows()` upcasts an entire row to one common dtype when
-    # its columns mix int64 and float64 — match_id (int64 on its own) comes
-    # out of `row["match_id"]` as `22943.0`, not `22943`, purely because
-    # goals/xg in the same row are floats. (Caught only by checking real
-    # aggregate values after a full Postgres build — every shape/row-count
-    # assertion still passes with every value silently zeroed.)
-    def _player_key(match_id: Any, player_id: Any) -> tuple[str, str] | None:
-        if pd.isna(player_id) or pd.isna(match_id):
-            return None
-        return (str(int(match_id)), str(int(player_id)))
+    # `_player_key` (module-level) normalizes match_id/player_id dtype drift
+    # between shots/events (float64, NaN-promoted) and lineups (int64) — see
+    # its docstring. Without it every key lookup below would silently miss,
+    # zeroing out goals/assists/shots/xg and every per-90 metric.
+    per90 = _event_per90_aggregates(events)
 
     goals_by_key: dict[tuple[str, str], int] = {}
     shots_by_key: dict[tuple[str, str], int] = {}
@@ -320,6 +511,18 @@ def build_match_player_rows(
                 "xg": round(xg_by_key.get(key, 0.0), 3),
                 "xa": None,
                 "shots": shots_by_key.get(key, 0),
+                "passes": per90.get("passes", {}).get(key, 0),
+                "accurate_passes": per90.get("accurate_passes", {}).get(key, 0),
+                "key_passes": per90.get("key_passes", {}).get(key, 0),
+                "duels_won": per90.get("duels_won", {}).get(key, 0),
+                "successful_dribbles": per90.get("successful_dribbles", {}).get(key, 0),
+                "tackles": per90.get("tackles", {}).get(key, 0),
+                "interceptions": per90.get("interceptions", {}).get(key, 0),
+                "clearances": per90.get("clearances", {}).get(key, 0),
+                "recoveries": per90.get("recoveries", {}).get(key, 0),
+                "saves": per90.get("saves", {}).get(key, 0),
+                "pressures": per90.get("pressures", {}).get(key, 0),
+                "counterpressures": per90.get("counterpressures", {}).get(key, 0),
                 "rating": None,
                 "impact_score": None,
                 "stats": {
@@ -328,7 +531,7 @@ def build_match_player_rows(
                 },
             }
         )
-    return rows
+    return _with_position_analytics(rows, compute_radar=False)
 
 
 def build_match_shot_rows(edition_year: int, shots: pd.DataFrame) -> list[dict[str, Any]]:
@@ -376,6 +579,11 @@ def build_players_agg_rows(
     frame["player_nickname"] = frame["stats"].apply(
         lambda value: (value or {}).get("player_nickname")
     )
+    per90_metrics = (
+        "passes", "accurate_passes", "key_passes", "duels_won",
+        "successful_dribbles", "tackles", "interceptions", "clearances",
+        "recoveries", "saves", "pressures", "counterpressures",
+    )
     grouped = frame.groupby("player_id", as_index=False).agg(
         player_name=("player_name", "first"),
         player_nickname=("player_nickname", "first"),
@@ -388,9 +596,12 @@ def build_players_agg_rows(
         assists=("assists", "sum"),
         xg=("xg", "sum"),
         shots=("shots", "sum"),
+        **{metric: (metric, "sum") for metric in per90_metrics if metric in frame.columns},
     )
     rows = []
     for _, row in grouped.iterrows():
+        accurate_passes = number(row.get("accurate_passes"))
+        passes = number(row.get("passes"))
         rows.append(
             {
                 "edition_year": edition_year,
@@ -409,6 +620,21 @@ def build_players_agg_rows(
                 "xg": number(row.get("xg")),
                 "xa": None,
                 "shots": number(row.get("shots")),
+                "passes": passes,
+                "accurate_passes": accurate_passes,
+                "pass_accuracy": (
+                    round(accurate_passes / passes * 100, 1) if accurate_passes is not None and passes else None
+                ),
+                "key_passes": number(row.get("key_passes")),
+                "duels_won": number(row.get("duels_won")),
+                "successful_dribbles": number(row.get("successful_dribbles")),
+                "tackles": number(row.get("tackles")),
+                "interceptions": number(row.get("interceptions")),
+                "clearances": number(row.get("clearances")),
+                "recoveries": number(row.get("recoveries")),
+                "saves": number(row.get("saves")),
+                "pressures": number(row.get("pressures")),
+                "counterpressures": number(row.get("counterpressures")),
                 "rating": None,
                 "impact_score": None,
                 "radar": [],
@@ -425,7 +651,7 @@ def build_players_agg_rows(
                 ),
             }
         )
-    return rows
+    return _with_position_analytics(rows, compute_radar=True)
 
 
 def _aggregate_team_rows(edition_year: int, match_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

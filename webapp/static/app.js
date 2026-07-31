@@ -626,19 +626,6 @@
     return teamColors[teamCode(team)] || ["#66ffd7", "#ff3c1f", "#c8ff1d", "#2167ff"][fallbackIndex % 4];
   }
 
-  // Kit da partida (cores de camisa designadas pela FIFA) quando o payload traz
-  // home_kit/away_kit; fora disso, cai nas cores fixas de identidade.
-  function impactMaxNote(player) {
-    if (number(player?.impact_score) === null || number(player.impact_score) < 99.5) return null;
-    const reasons = [
-      number(player.goals) > 0 ? `${formatValue(player.goals)} ${number(player.goals) === 1 ? "gol" : "gols"}` : null,
-      number(player.assists) > 0 ? `${formatValue(player.assists)} assist.` : null,
-      number(player.xg) > 0 ? `${formatValue(player.xg)} xG` : null,
-      number(player.saves) > 0 ? `${formatValue(player.saves)} defesas` : null,
-    ].filter(Boolean).slice(0, 3);
-    return node("small", { class: "impact-max-note", text: `Teto da partida — nota relativa ao melhor desempenho do jogo${reasons.length ? `: ${reasons.join(", ")}` : ""}.` });
-  }
-
   function penaltyVerdict(match) {
     const home = number(match?.penalty_home_score), away = number(match?.penalty_away_score);
     if (home === null || away === null || home === away) return "Decidido nos pênaltis";
@@ -646,6 +633,8 @@
     return `${winner} venceu nos pênaltis por ${formatValue(Math.max(home, away))}–${formatValue(Math.min(home, away))}`;
   }
 
+  // Kit da partida (cores de camisa designadas pela FIFA) quando o payload traz
+  // home_kit/away_kit; fora disso, cai nas cores fixas de identidade.
   function matchKits(match) {
     if (!match) return null;
     const kits = {};
@@ -1860,7 +1849,7 @@
         ["Seleção", teamName(player)], ["Posição", resolvedPlayerPosition(player)],
         ["Jogos", player.games], ["Minutos", player.minutes_played],
         ["Gols", player.goals], ["Assistências", player.assists],
-        ["xG", player.xg], ["Rating", player.rating],
+        ["xG", player.xg],
       ],
       actionLabel: player.player_id ? "Abrir jogador" : null,
       onAction: player.player_id ? () => goToProfile("player", player.player_id) : null,
@@ -2103,7 +2092,6 @@
       { category: "Defesa", id: "defensive_actions_per_90", title: "Ações defensivas por 90", description: "Ações defensivas normalizadas para 90 minutos.", eligibility: "Mínimo de 90 minutos", eligible: row => number(row.minutes_played) >= 90, value: row => number(row.defensive_actions_per_90), unit: "por 90" },
       { category: "Goleiros", id: "saves", title: "Defesas", description: "Finalizações defendidas pelo goleiro.", eligibility: "Somente goleiros com pelo menos 90 minutos", eligible: row => positionLabel(row.position) === "GOL" && number(row.minutes_played) >= 90, value: row => number(row.saves), unit: "defesas" },
       { category: "Goleiros", id: "saves_per_90", title: "Defesas por 90", description: "Defesas normalizadas para 90 minutos.", eligibility: "Somente goleiros com pelo menos 90 minutos", eligible: row => positionLabel(row.position) === "GOL" && number(row.minutes_played) >= 90, value: row => number(row.saves_per_90), unit: "por 90" },
-      { category: "Goleiros", id: "rating", title: "Rating médio", description: "Nota média nas partidas do recorte.", eligibility: "Somente goleiros com pelo menos 90 minutos", eligible: row => positionLabel(row.position) === "GOL" && number(row.minutes_played) >= 90, value: row => number(row.rating), unit: "" },
     ];
   }
 
@@ -2293,7 +2281,7 @@
       creator ? { kicker: "Melhor criador", player: creator, value: `${formatValue(creator.xa)} xA`, detail: `${formatValue(creator.assists)} assistências · ${formatValue(creator.key_passes)} passes para finalização` } : null,
       efficient ? { kicker: "Acima do esperado", player: efficient, value: `${number(efficient.goals_minus_xg) > 0 ? "+" : ""}${formatValue(efficient.goals_minus_xg)} gols - xG`, detail: `${formatValue(efficient.goals)} gols em ${formatValue(efficient.shots)} finalizações` } : null,
       volume ? { kicker: "Maior volume", player: volume, value: `${formatValue(volume.shots)} finalizações`, detail: `${formatValue(volume.shots_on_target)} no alvo · ${formatValue(volume.xg)} xG` } : null,
-      keeper ? { kicker: "Goleiro em destaque", player: keeper, value: `${formatValue(keeper.saves)} defesas`, detail: `${formatValue(keeper.minutes_played)} min · rating ${formatValue(keeper.rating)}` } : null,
+      keeper ? { kicker: "Goleiro em destaque", player: keeper, value: `${formatValue(keeper.saves)} defesas`, detail: `${formatValue(keeper.minutes_played)} min` } : null,
     ].filter(Boolean);
     if (!highlights.length) return null;
     return node("div", { class: "player-editorial-highlights" }, highlights.map(({ kicker, player, value, detail }) => profileLink("player", player.player_id, { className: "", children: [
@@ -2394,7 +2382,6 @@
       rankingHost.replaceChildren(rankings || emptyState("Sem rankings neste recorte", "Ajuste os filtros para encontrar jogadores elegíveis."));
     }
     const shotBreakdown = playerShotBreakdown(data.shot_breakdowns || {});
-    const clubPanel = playersByClubPanel(data.players_by_club || []);
     const highlights = playerEditionHighlights(players);
     const root = node("div", { class: "player-overview-experience" }, [
       compactAnalysisSummary([["Jogadores", data.summary?.players], ["Gols", data.summary?.goals], ["Finalizações", data.summary?.shots], ["xG total", data.summary?.xg]]),
@@ -2403,7 +2390,6 @@
       section("Mapa de comparação", count, comparisonHost),
       section("Produção por posição", "Distribuição ofensiva e defensiva entre as funções", positionHost),
       shotBreakdown ? section("Perfil das finalizações", "Recorte fixo: toda a Copa — os filtros acima não se aplicam a este bloco", shotBreakdown) : null,
-      clubPanel ? section("Jogadores por clube", "Clube de origem na convocação — recorte fixo: toda a Copa", clubPanel) : null,
       section("Perfil de criação", "Passes para finalização e cruzamentos na competição", creationHost),
       section("Rankings de jogadores", "Top 5 · escolha uma categoria", rankingHost),
       section("Lista de jogadores", "Clique em uma linha para abrir o Perfil", analysisTableDisclosure("Tabela completa de jogadores", tableHost)),
@@ -2842,45 +2828,6 @@
     return panels.length ? node("div", { class: "analysis-chart-grid" }, panels) : null;
   }
 
-  function clubRankingRow(item, index) {
-    return node("div", { class: "ranking-detail-row" }, [
-      node("span", { class: "home-rank", text: String(index + 1) }),
-      node("span", { class: "ranking-detail-column", text: item.club_name }),
-      node("strong", { text: pluralCount(item.players, "jogador", "jogadores") }),
-    ]);
-  }
-
-  function openClubRankingQuickView(rows) {
-    const extra = node("section", { class: "ranking-detail" }, [
-      node("div", { class: "ranking-detail-head" }, [
-        node("span", { text: "Pos." }),
-        node("span", { class: "ranking-detail-column", text: "Clube" }),
-        node("span", { text: "Jogadores" }),
-      ]),
-      node("div", { class: "ranking-detail-list" }, rows.map(clubRankingRow)),
-    ]);
-    openQuickView({
-      kicker: "Ranking · Jogadores por clube",
-      titleContent: "Jogadores por clube na Copa",
-      rows: [],
-      extra,
-      layout: "modal",
-      actionLabel: null,
-      onAction: null,
-    });
-  }
-
-  function playersByClubPanel(rows) {
-    if (!rows?.length) return null;
-    const limit = 15;
-    const top = rows.slice(0, limit);
-    const chart = breakdownBars(top, "players", { name: item => item.club_name });
-    const openFull = rows.length > top.length
-      ? node("button", { type: "button", class: "discovery-ranking-open", onclick: () => openClubRankingQuickView(rows), text: "Ver lista completa" })
-      : null;
-    return node("div", {}, [chart, openFull].filter(Boolean));
-  }
-
   function analysisTableDisclosure(labelText, tableHost) {
     return node("details", { class: "analysis-table-disclosure" }, [node("summary", {}, [node("span", { text: labelText }), node("strong", { text: "Abrir tabela" })]), tableHost]);
   }
@@ -2898,7 +2845,6 @@
       { key: "xa", label: "xA", value: player => number(player.xa) },
       { key: "shots", label: "Finalizações", value: player => number(player.shots) },
       { key: "defensive_actions", label: "Ações defensivas", value: player => number(player.defensive_actions) },
-      { key: "rating", label: "Rating", value: player => number(player.rating) },
     ];
     const thead = node("thead");
     const tbody = node("tbody");
@@ -3390,10 +3336,10 @@
       return metricGroupRows("Duelos", rows);
     };
     const summaryDefinitions = isGoalkeeper
-      ? [["minutes_played", "Minutos", " min"], ["games", "Jogos", ""], ["saves", "Defesas", ""], ["saves_per_90", "Defesas por 90", ""], ["rating", "Rating", ""]]
+      ? [["minutes_played", "Minutos", " min"], ["games", "Jogos", ""], ["saves", "Defesas", ""], ["saves_per_90", "Defesas por 90", ""]]
       : [["minutes_played", "Minutos", " min"], ["games", "Jogos", ""], ["goals", "Gols", ""], ["xg", "xG", ""], ["shots", "Finalizações", ""], ["shot_conversion", "Conversão", "%"]];
     const quickMetrics = isGoalkeeper
-      ? [["saves_per_90", "defesas por 90"], ["pass_accuracy", "precisão de passe", "%"], ["rating", "rating médio"]]
+      ? [["saves_per_90", "defesas por 90"], ["pass_accuracy", "precisão de passe", "%"]]
       : isDefender
         ? [["defensive_actions_per_90", "ações defensivas por 90"], ["duels_won", "duelos vencidos"], ["pass_accuracy", "precisão de passe", "%"]]
         : isMidfielder
@@ -3411,7 +3357,7 @@
         playerContextSection(data),
         radarFeature,
         node("div", { class: "profile-metric-groups" }, (isGoalkeeper ? [
-          metricGroup("Defesa do gol", [["saves", "Defesas", ""], ["saves_per_90", "Defesas por 90", ""], ["rating", "Rating médio", ""]]),
+          metricGroup("Defesa do gol", [["saves", "Defesas", ""], ["saves_per_90", "Defesas por 90", ""]]),
           metricGroup("Distribuição", [["accurate_passes", "Passes certos", ""], ["pass_accuracy", "Precisão de passe", "%"], ["long_pass_accuracy", "Bolas longas certas", "%"]]),
         ] : [
           // Same 6 blocks for every outfield position (Ataque, Criação, Participação, Duelos,
@@ -3420,7 +3366,7 @@
           // rather than showing a position a fixed subset that leaves some radar axes orphaned.
           metricGroup("Finalização", [["goals_per_90", "Gols por 90", ""], ["xg_per_90", "xG por 90", ""], ["shots_per_90", "Finalizações por 90", ""], ["xg_per_shot", "xG por finalização", ""]]),
           metricGroup("Criação", [["assists", "Assistências", ""], ["xa_per_90", "xA por 90", ""], ["key_passes_per_90", "Passes para finalização por 90", ""]]),
-          metricGroup("Participação", [["goal_involvements", "Participações em gols", ""], ["goal_involvements_per_90", "Participações por 90", ""], ["rating", "Rating médio", ""]]),
+          metricGroup("Participação", [["goal_involvements", "Participações em gols", ""], ["goal_involvements_per_90", "Participações por 90", ""]]),
           duelsGroup(),
           metricGroup("Passe", [["accurate_passes", "Passes certos", ""], ["pass_accuracy", "Precisão de passe", "%"], ["long_pass_accuracy", "Bolas longas certas", "%"]]),
           metricGroup("Defesa", [["tackles", "Desarmes", ""], ["interceptions", "Interceptações", ""], ["clearances", "Cortes", ""]]),
@@ -3477,14 +3423,14 @@
     const participated = log => log.participated !== false && number(log.minutes_played) > 0;
     const context = log => `${shortDate(log.match_date)} · ${homeStageLabel(log)}`;
     const table = node("div", { class: "table-wrap player-match-log" }, [node("table", {}, [
-      node("thead", {}, node("tr", {}, ["Partida", "Data / fase", "Min.", "Gols", "xG", "Finalizações", "No alvo", "Rating"].map(labelText => node("th", { text: labelText })))),
+      node("thead", {}, node("tr", {}, ["Partida", "Data / fase", "Min.", "Gols", "xG", "Finalizações", "No alvo"].map(labelText => node("th", { text: labelText })))),
       node("tbody", {}, ordered.map(log => participated(log)
         ? node("tr", {}, [
           node("td", { text: translateTeamsInText(log.match) }), node("td", { text: context(log) }), node("td", { text: formatValue(log.minutes_played) }),
           node("td", { text: formatValue(log.goals) }), node("td", { text: formatValue(log.xg) }), node("td", { text: formatValue(log.shots) }),
-          node("td", { text: formatValue(log.shots_on_target) }), node("td", { text: metricAvailable(log.rating) && number(log.rating) > 0 ? formatValue(log.rating) : "—" }),
+          node("td", { text: formatValue(log.shots_on_target) }),
         ])
-        : node("tr", { class: "is-dnp" }, [node("td", { text: translateTeamsInText(log.match) }), node("td", { text: context(log) }), node("td", { colspan: "6", text: "Não participou" })]))),
+        : node("tr", { class: "is-dnp" }, [node("td", { text: translateTeamsInText(log.match) }), node("td", { text: context(log) }), node("td", { colspan: "5", text: "Não participou" })]))),
     ])]);
     return node("div", { class: "player-match-log-view" }, [table, playerMatchLogCards(ordered)]);
   }
@@ -3496,7 +3442,7 @@
       const dateLabel = Number.isNaN(date.getTime()) ? "Data não informada" : new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "short" }).format(date).replace(".", "");
       return node("article", { class: `player-match-card${didPlay ? "" : " is-dnp"}` }, [
         node("header", {}, [node("strong", { text: translateTeamsInText(log.match) }), node("span", { text: `${dateLabel} · ${homeStageLabel(log)}` })]),
-        didPlay ? node("dl", {}, [["Min.", log.minutes_played], ["Gols", log.goals], ["xG", log.xg], ["Finalizações", log.shots], ["No alvo", log.shots_on_target], ["Rating", number(log.rating) > 0 ? log.rating : "—"]].map(([labelText, value]) => node("div", {}, [node("dt", { text: labelText }), node("dd", { text: formatValue(value) })]))) : node("p", { text: "Não participou" }),
+        didPlay ? node("dl", {}, [["Min.", log.minutes_played], ["Gols", log.goals], ["xG", log.xg], ["Finalizações", log.shots], ["No alvo", log.shots_on_target]].map(([labelText, value]) => node("div", {}, [node("dt", { text: labelText }), node("dd", { text: formatValue(value) })]))) : node("p", { text: "Não participou" }),
       ]);
     }));
   }
@@ -4395,39 +4341,6 @@
       + (number(player?.recoveries) || 0);
   }
 
-  function impactMetricLine(player) {
-    if (player.impact_reasons?.length) return player.impact_reasons.slice(0, 3).join(" · ");
-    return [
-      number(player.goals) ? pluralCount(number(player.goals), "gol", "gols") : null,
-      number(player.xg) ? `${formatValue(player.xg)} xG` : null,
-      number(player.xa) ? `${formatValue(player.xa)} xA` : null,
-      number(player.shots) ? pluralCount(number(player.shots), "chute", "chutes") : null,
-      number(player.key_passes) ? pluralCount(number(player.key_passes), "passe-chave", "passes-chave") : null,
-      number(player.accurate_passes) ? `${formatValue(player.accurate_passes)} passes certos` : null,
-      defensiveActions(player) ? `${formatValue(defensiveActions(player))} ações defensivas` : null,
-      number(player.rating) ? `rating ${formatValue(player.rating)}` : null,
-    ].filter(Boolean).slice(0, 3).join(" · ") || "Participação registrada na partida";
-  }
-
-  function impactPanel(players, matchPlayers = []) {
-    return node("div", { class: "impact-section" }, [
-      node("p", { class: "section-intro", text: "Índice 0–100 de influência nesta partida, com peso para ações decisivas e contexto da função." }),
-      node("div", { class: "card-grid" }, players.slice(0, 3).map((player, index) => {
-        const fullPlayer = matchPlayers.find(candidate => candidate.player_id === player.player_id)
-          || matchPlayers.find(candidate => candidate.player_name === player.player_name && candidate.team_name === player.team_name);
-        const card = node("article", { class: "card impact-card" }, [
-          node("span", { class: "card-kicker", text: `#${index + 1}` }),
-          node("h3", { text: player.player_name }),
-          node("p", { class: "impact-role", text: [player.impact_category, player.team_name ? displayTeamName(player.team_name) : null, resolvedPlayerPosition(player)].filter(Boolean).join(" · ") }),
-          node("strong", { class: "impact-inline-score", text: `${formatValue(player.impact_score)}/100` }),
-          impactMaxNote(player),
-          node("p", { class: "impact-metrics", text: impactMetricLine(player) }),
-        ]);
-        return makePlayerSurfaceInteractive(card, fullPlayer);
-      })),
-    ]);
-  }
-
   function xgContext(data, match) {
     const teams = [match?.home_team, match?.away_team].filter(Boolean);
     if (!teams.length || !data.shot_map?.length) return null;
@@ -4699,7 +4612,7 @@
       number(player.key_passes) > 0 ? `${formatValue(player.key_passes)} ${number(player.key_passes) === 1 ? "passe para finalização" : "passes para finalização"}` : null,
     ].filter(Boolean).join(" e ");
     if (player.macroposition === "Goleiro") {
-      const parts = [number(player.saves) > 0 ? `${formatValue(player.saves)} defesas` : null, accuracy, metricAvailable(player.rating) ? `rating ${formatValue(player.rating)}` : null].filter(Boolean);
+      const parts = [number(player.saves) > 0 ? `${formatValue(player.saves)} defesas` : null, accuracy].filter(Boolean);
       return parts.length ? `Atuação no gol marcada por ${parts.join(", ")}.` : `Atuação de ${formatValue(player.minutes_played)} minutos no gol.`;
     }
     if (["Volante/Meio-campista", "Meia ofensivo/Ponta"].includes(player.macroposition)) {
@@ -4837,7 +4750,6 @@
     const base = [
       modalMetric("Minutos", player.minutes_played),
       modalMetric("Perfil contextual", contextual, "Score calculado pelo produto (0–100) para comparar o jogador com outros da mesma função nesta partida. Não é um campo da fonte de dados."),
-      modalMetric("Rating", player.rating, "Nota original informada pela TheStatsAPI para esta partida."),
     ];
     let priorities;
     if (player.macroposition === "Goleiro") {
@@ -4952,7 +4864,7 @@
       });
     }
     if (player.macroposition === "Goleiro" && metricAvailable(player.saves)) {
-      candidates.unshift({ key: "goalkeeping", node: performanceHighlight("Defesa do gol", `${formatValue(player.saves)} defesas`, metricAvailable(player.rating) ? `Rating ${formatValue(player.rating)}` : null) });
+      candidates.unshift({ key: "goalkeeping", node: performanceHighlight("Defesa do gol", `${formatValue(player.saves)} defesas`, null) });
     }
     const priority = player.macroposition === "Centroavante"
       ? ["attack", "creation", "duels", "pass"]
@@ -5250,13 +5162,13 @@
     const rows = players.filter(player => player.player_id && number(player.minutes_played) > 0);
     if (!rows.length) return emptyState("Jogadores indisponíveis", "As estatísticas individuais ainda não estão disponíveis para esta partida.");
     let selected = rows[0];
-    let sort = { key: "impact_score", direction: "desc" };
+    let sort = { key: "profile_score", direction: "desc" };
     const detail = node("article", { class: "player-detail-card" });
     const tbody = node("tbody");
     const thead = node("thead");
     // Fewer columns by default; the toggle reveals the whole set.
     let showAllColumns = false;
-    const CORE_COLUMNS = new Set(["player_name", "team_name", "position", "minutes_played", "impact_score", "goals", "xg", "rating"]);
+    const CORE_COLUMNS = new Set(["player_name", "team_name", "position", "minutes_played", "profile_score", "goals", "xg"]);
     const allColumns = [
       { key: "player_name", label: "Jogador", value: player => player.player_name, render: player => player.player_id
         ? profileLink("player", player.player_id, { className: "player-name-button", labelText: player.player_name })
@@ -5264,13 +5176,12 @@
       { key: "team_name", label: "Time", value: player => displayTeamName(player.team_name), render: player => teamLabel(player.team_name) },
       { key: "position", label: "Pos.", value: player => resolvedPlayerPosition(player, true) },
       { key: "minutes_played", label: "Min.", value: player => number(player.minutes_played) },
-      { key: "impact_score", label: "Impacto", value: player => number(player.impact_score) },
+      { key: "profile_score", label: "Destaque", value: player => number(player.profile_score) },
       { key: "goals", label: "Gols", value: player => number(player.goals) },
       { key: "xg", label: "xG", value: player => number(player.xg) },
       { key: "xa", label: "xA", value: player => number(player.xa) },
       { key: "accurate_passes", label: "Passes", value: player => number(player.accurate_passes) },
       { key: "defensive_actions", label: "Ações defensivas", value: player => defensiveActions(player) },
-      { key: "rating", label: "Rating", value: player => number(player.rating) },
     ];
     const columns = () => showAllColumns ? allColumns : allColumns.filter(column => CORE_COLUMNS.has(column.key));
     const columnsToggle = node("button", {
@@ -5342,8 +5253,7 @@
             node("h3", {}, node("button", { type: "button", class: "player-name-button", text: selected.player_name, onclick: () => openPlayerModal(selected) })),
             node("span", { class: "pill", text: resolvedPlayerPosition(selected) }),
           ]),
-          node("strong", { class: "impact-score", text: `${formatValue(selected.impact_score)}/100` }),
-          impactMaxNote(selected),
+          node("strong", { class: "player-detail-score", text: `${formatValue(selected.profile_score)}/100` }),
         ]),
         radarChart(selected.radar || [], `${selected.player_name} na partida`),
         node("p", { class: "player-summary", text: playerSummary(selected) }),
@@ -5366,7 +5276,7 @@
       tbody.replaceChildren(...sortedRows().map(player => {
         const tr = node("tr", {
           class: player.player_id === selected.player_id ? "is-selected" : "",
-          title: `${player.player_name} · impacto ${formatValue(player.impact_score)}/100`,
+          title: `${player.player_name} · destaque ${formatValue(player.profile_score)}/100`,
         }, columns().map(column => column.render
           ? node("td", { "data-label": column.label }, column.render(player))
           : node("td", { "data-label": column.label, text: formatValue(column.value(player)) })
@@ -5520,9 +5430,6 @@
       ? [`${penaltyVerdict(match)}, após ${formatValue(match.home_score)}–${formatValue(match.away_score)} no tempo normal e prorrogação.`, ...(data.match_story || [])]
       : data.match_story || [];
     fragment.append(section("História do jogo", null, matchStoryPanel(storyLines), "", "match-summary"));
-    if (data.player_impacts?.length) {
-      fragment.append(section("Top impactos da partida", null, impactPanel(data.player_impacts, data.players || [])));
-    }
     fragment.append(section("Visão geral da partida", null, matchOverview(data, match), "wide-chart match-overview", "match-overview"));
     fragment.append(section("Finalizações & xG", null, finalizationsPanel(data, match), "wide-chart finalizations-section", "match-finalizations"));
     fragment.append(section("Jogadores da partida", null, playerExplorer(data.players || []), "wide-chart", "match-players"));
@@ -6583,16 +6490,15 @@
     ["shots_per_90", "Finalizações por 90", "", "higher"], ["shot_conversion", "Conversão", "%", "higher"], ["assists", "Assistências", "", "higher"],
     ["xa_per_90", "xA por 90", "", "higher"], ["key_passes_per_90", "Passes para finalização por 90", "", "higher"], ["pass_accuracy", "Precisão de passe", "%", "higher"],
     ["duels_won", "Duelos vencidos", "", "higher"], ["aerial_won", "Duelos aéreos vencidos", "", "higher"], ["defensive_actions_per_90", "Ações defensivas por 90", "", "higher"],
-    ["rating", "Rating médio", "", "higher"],
   ];
   const COMPARE_GOALKEEPER_METRICS = [
     ["minutes_played", "Minutos", " min", "higher"], ["games", "Jogos", "", "higher"], ["saves", "Defesas", "", "higher"],
     ["saves_per_90", "Defesas por 90", "", "higher"], ["accurate_passes", "Passes certos", "", "higher"], ["pass_accuracy", "Precisão de passe", "%", "higher"],
-    ["long_pass_accuracy", "Precisão de passe longo", "%", "higher"], ["rating", "Rating médio", "", "higher"],
+    ["long_pass_accuracy", "Precisão de passe longo", "%", "higher"],
   ];
   const COMPARE_NEUTRAL_METRICS = [
     ["minutes_played", "Minutos", " min", "higher"], ["games", "Jogos", "", "higher"], ["accurate_passes", "Passes certos", "", "higher"],
-    ["pass_accuracy", "Precisão de passe", "%", "higher"], ["rating", "Rating médio", "", "higher"],
+    ["pass_accuracy", "Precisão de passe", "%", "higher"],
   ];
 
   function isGoalkeeperEntity(player) {
@@ -6622,7 +6528,7 @@
         ["Eficiência", ["goals_per_90", "xg_per_90", "shots_per_90", "shot_conversion"]],
         ["Criação", ["assists", "xa_per_90", "key_passes_per_90"]],
         ["Posse e passe", ["accurate_passes", "pass_accuracy", "long_pass_accuracy"]],
-        ["Duelos e defesa", ["duels_won", "aerial_won", "defensive_actions_per_90", "saves", "saves_per_90", "rating"]],
+        ["Duelos e defesa", ["duels_won", "aerial_won", "defensive_actions_per_90", "saves", "saves_per_90"]],
       ],
     };
     const buildRow = ([key, labelText, unit, direction]) => {
@@ -6981,7 +6887,7 @@
     }
     const player = data.player || {};
     const fragment = dashboardShell(personName(player), `${teamName(player)} · ${resolvedPlayerPosition(player)}`, data);
-    const metrics = kpis(data.summary || {}, ["games", "minutes_played", "goals", "assists", "shots", "xg", "xa", "rating"]);
+    const metrics = kpis(data.summary || {}, ["games", "minutes_played", "goals", "assists", "shots", "xg", "xa"]);
     if (metrics) fragment.append(metrics);
     if (data.shot_map?.length) {
       fragment.append(section("Mapa de finalizações", `${data.shot_map.length} chutes`, shotMap(data.shot_map), "wide-chart"));
@@ -7073,7 +6979,7 @@
       node("p", {}, [
         node("span", { text: "As edições históricas (2019, 2022, 2023) usam dados públicos da " }),
         node("a", { href: "https://github.com/statsbomb/open-data", target: "_blank", rel: "noopener", text: "StatsBomb Open Data" }),
-        node("span", { text: ", sob uso não comercial. Os agregados de equipe e jogador dessas edições são calculados a partir dos eventos brutos da StatsBomb; métricas exclusivas da TheStatsAPI (rating, impacto na partida, radar de posição) não têm equivalente nessa fonte e por isso não aparecem nelas." }),
+        node("span", { text: ", sob uso não comercial. Os agregados de equipe e jogador dessas edições são calculados a partir dos eventos brutos da StatsBomb." }),
       ]),
       node("p", { text: "As cores de camisa por partida seguem os documentos oficiais de designação de uniformes da FIFA, com códigos de cor normalizados para uso em interface." }),
     ])));
@@ -7084,7 +6990,6 @@
       ["Conversão", "Percentual de finalizações transformadas em gol."],
       ["Métricas por 90", "Valores normalizados para 90 minutos em campo, evitando o viés de quem jogou mais tempo. Rankings por 90 exigem minutos mínimos."],
       ["Rankings e percentis", "Comparações sempre dentro de um universo explícito — jogadores da mesma posição ou todas as seleções da Copa."],
-      ["Impacto na partida", "Nota 0–100 que combina rating, ações decisivas (gols, assistências, defesas) e contexto — incluindo pesos específicos para cobranças e defesas em disputas de pênaltis. É uma leitura editorial, não uma métrica oficial."],
     ].map(([term, description]) => node("div", {}, [node("dt", { text: term }), node("dd", { text: description })])))));
 
     fragment.append(section("Atualização dos dados", null, node("p", {

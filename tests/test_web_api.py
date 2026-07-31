@@ -544,7 +544,6 @@ def test_match_center_frontend_uses_editorial_hierarchy() -> None:
     expected_order = [
         'matchCenterHero(match)',
         'section("História do jogo"',
-        'section("Top impactos da partida"',
         'section("Visão geral da partida"',
         'section("Finalizações & xG"',
         'section("Jogadores da partida"',
@@ -672,7 +671,7 @@ def test_score_pill_is_restricted_to_match_detail_hero() -> None:
     assert 'body .score-text' in styles
 
 
-def test_player_stats_panel_shows_opponent_unifies_timeline_and_labels_rating() -> None:
+def test_player_stats_panel_shows_opponent_and_unifies_timeline() -> None:
     root = Path(__file__).parents[1] / "webapp/static"
     app_js = (root / "app.js").read_text(encoding="utf-8")
     styles = (root / "styles.css").read_text(encoding="utf-8")
@@ -709,10 +708,9 @@ def test_player_stats_panel_shows_opponent_unifies_timeline_and_labels_rating() 
     assert 'event.get("player_out_name") == api_player_name' in service_src
     assert '"opponent_name": opponent_name' in service_src
 
-    # 4. Rating (source field) vs Perfil contextual (derived score) have distinguishing tooltips
+    # 4. Perfil contextual (derived score, no rating field anymore — see wc-player-identity-links)
     quick_metrics_body = app_js[app_js.index("function playerQuickMetrics("):app_js.index("function playerQuickMetrics(") + 500]
     assert "Perfil contextual" in quick_metrics_body and "calculado pelo produto" in quick_metrics_body
-    assert '"Rating", player.rating,' in quick_metrics_body and "fonte de dados" in quick_metrics_body
     assert "metric.title" in app_js
 
 
@@ -895,7 +893,7 @@ def test_players_table_is_sortable_by_any_column() -> None:
     assert "sort-button" in body
     assert "sort-indicator" in body
     assert '"aria-sort"' in body
-    for key in ("player_name", "team_name", "position", "minutes_played", "goals", "assists", "xg", "xa", "shots", "defensive_actions", "rating"):
+    for key in ("player_name", "team_name", "position", "minutes_played", "goals", "assists", "xg", "xa", "shots", "defensive_actions"):
         assert f'key: "{key}"' in body
     assert 'direction: rows.length && typeof column.value(rows[0]) === "number" ? "desc" : "asc"' in body
 
@@ -1388,9 +1386,8 @@ def test_2026_theme_uses_black_editorial_world_cup_tokens() -> None:
     # 2026-07-30: de-scoped along with the rest of the shared card styling —
     # match-score-card renders on every edition, not just 2026.
     assert 'body .match-score-card' in styles
-    # 2026-07-30: de-scoped like the rest — harmless since impact_score has
-    # no StatsBomb equivalent and .impact-card never renders outside 2026.
-    assert 'body .impact-card' in styles
+    # 2026-07-30: impact_score/rating cut entirely (see wc-player-identity-links) —
+    # .impact-card/.impact-inline-score no longer exist anywhere, not even 2026-scoped.
     assert 'body .player-metrics-table tbody tr.is-selected' in styles
     assert 'body .event-goal .event-icon' in styles
     assert "@media (prefers-reduced-motion: reduce)" in styles
@@ -1422,7 +1419,6 @@ def test_2026_skin_uses_color_as_a_controlled_editorial_accent() -> None:
     # color tokens they reference (--accent etc.) vary per skin.
     assert 'body .nav-link[aria-current="page"]' in skin
     assert 'body[data-skin="2026"] .score' in skin
-    assert 'body[data-skin="2026"] .impact-inline-score' in skin
     assert 'body .xg-point.is-goal' in skin
     assert 'body .event-var .event-icon' in skin
     assert "font-family: var(--wc26-display-font);" in skin
@@ -1507,7 +1503,6 @@ def test_match_players_and_shots_are_fully_interactive() -> None:
     assert "lineup-player-substitution" not in styles
     assert "function openPlayerModal" in app_js
     assert "function makePlayerSurfaceInteractive" in app_js
-    assert "impactPanel(data.player_impacts, data.players || [])" in app_js
     assert "lineupPanel(data.lineups?.home, data.players || [], data.events || [])" in app_js
     assert "is-player-interactive" in styles
     assert "showModal" in app_js
@@ -1824,7 +1819,6 @@ def test_player_detail_aggregates_metrics_and_supports_contexts(monkeypatch) -> 
     assert full["summary"]["accurate_passes"] == 26
     assert full["summary"]["pass_accuracy"] == 86.7
     assert full["summary"]["games"] == 2
-    assert full["summary"]["rating"] == 7.75
     assert full["benchmarks"]["label"] == "Média dos atacantes"
     assert full["benchmarks"]["metrics"]["xg"]["sample_size"] == 2
     assert [axis["axis"] for axis in full["benchmark_radar"]] == [axis["axis"] for axis in full["radar"]]
@@ -2869,69 +2863,6 @@ def test_knockout_resolved_matches_fixes_a_lagging_placeholder() -> None:
     }
 
 
-def test_merge_player_rows_resolves_club_of_origin_from_earliest_match() -> None:
-    """The provider tags each player_stats row with club_team_id, its live club affiliation
-    at fetch time — not a stable "called up from" club. A real mid-tournament transfer (e.g.
-    Marc Cucurella, Chelsea -> Real Madrid in July 2026) shows up as a clean split across his
-    match rows. Since the summer transfer window only opens in July and the World Cup group
-    stage always starts in June, the player's chronologically EARLIEST match is guaranteed to
-    predate any transfer — so club_team_id must be resolved from that row, regardless of input
-    order or which rows count as "active" for stat purposes."""
-    rows = [
-        {"player_id": "cucurella", "player_name": "Marc Cucurella", "team_id": "esp", "club_team_id": "tm_73673", "minutes_played": 90, "played": True, "_match_date": "2026-07-10"},
-        {"player_id": "cucurella", "player_name": "Marc Cucurella", "team_id": "esp", "club_team_id": "tm_8531", "minutes_played": 90, "played": True, "_match_date": "2026-06-15"},
-        {"player_id": "cucurella", "player_name": "Marc Cucurella", "team_id": "esp", "club_team_id": "tm_73673", "minutes_played": 90, "played": True, "_match_date": "2026-07-14"},
-    ]
-
-    merged = TheStatsApiBronzeService._merge_player_rows(rows)
-
-    assert merged["club_team_id"] == "tm_8531"
-    assert "_match_date" not in merged
-
-
-def test_aggregate_players_resolves_club_name_and_players_by_club(tmp_path: Path) -> None:
-    """End-to-end: _aggregate_players resolves club_team_id (earliest match) to a human
-    club_name via the new /football/teams/{team_id} bronze ingestion, and players_by_club
-    groups the resolved names — never raw club_team_id — into a ranked count."""
-    root = tmp_path / "data"
-    _write_json(
-        root, "bronze/thestatsapi/world_cup/2026/club_teams/team_id=tm_8531/response.json",
-        {"data": {"id": "tm_8531", "name": "Chelsea"}},
-    )
-    _write_json(
-        root, "bronze/thestatsapi/world_cup/2026/club_teams/team_id=tm_73673/response.json",
-        {"data": {"id": "tm_73673", "name": "Real Madrid"}},
-    )
-    service = TheStatsApiBronzeService(data_root=root)
-    details = [
-        {
-            "match": {"match_id": "m1", "match_date": "2026-06-15"},
-            "players": [{"player_id": "cucurella", "player_name": "Marc Cucurella", "team_id": "esp", "club_team_id": "tm_8531", "minutes_played": 90, "played": True}],
-            "shot_map": [],
-        },
-        {
-            "match": {"match_id": "m2", "match_date": "2026-07-10"},
-            "players": [{"player_id": "cucurella", "player_name": "Marc Cucurella", "team_id": "esp", "club_team_id": "tm_73673", "minutes_played": 90, "played": True}],
-            "shot_map": [],
-        },
-        {
-            "match": {"match_id": "m3", "match_date": "2026-06-16"},
-            "players": [{"player_id": "pedri", "player_name": "Pedri", "team_id": "esp", "club_team_id": "tm_8531", "minutes_played": 90, "played": True}],
-            "shot_map": [],
-        },
-    ]
-
-    players = service._aggregate_players(details, 2026)
-
-    cucurella = next(row for row in players if row["player_id"] == "cucurella")
-    assert cucurella["club_team_id"] == "tm_8531"
-    assert cucurella["club_name"] == "Chelsea"  # not Real Madrid, despite the July transfer
-
-    by_club = service.players_by_club(players)
-    assert {"club_name": "Chelsea", "players": 2} in by_club
-    assert {"club_name": "Real Madrid", "players": 0} not in by_club
-
-
 def test_knockout_bracket_orders_matches_by_bracket_lineage_not_kickoff_date() -> None:
     """Regression: the bracket columns on Competição were sorted by kickoff date within each
     round, so a match's actual bracket neighbours (the pair that shares its next-round slot)
@@ -3188,46 +3119,6 @@ def test_match_story_consolidates_repeated_scorer_minutes() -> None:
         ],
     )
     assert any("Julián Álvarez aos 9' e Lionel Messi aos 40'" in line for line in mixed)
-
-
-def test_match_impact_prioritizes_decisive_actions_over_goalkeeper_distribution() -> None:
-    match = {
-        "home_team": "Mexico",
-        "away_team": "South Africa",
-        "home_score": 2,
-        "away_score": 0,
-    }
-    scorer = {
-        "player_name": "Raúl Jiménez",
-        "team_name": "Mexico",
-        "macroposition": "Centroavante",
-        "rating": 7.93,
-        "goals": 1,
-        "xg": 0.81,
-        "shots": 4,
-        "shots_on_target": 2,
-        "key_passes": 2,
-        "duels_won": 6,
-    }
-    defeated_keeper = {
-        "player_name": "Ronwen Williams",
-        "team_name": "South Africa",
-        "macroposition": "Goleiro",
-        "rating": 6.58,
-        "saves": 2,
-        "accurate_passes": 28,
-        "passes": 40,
-        "clearances": 3,
-    }
-
-    scorer_impact = TheStatsApiBronzeService._match_impact(scorer, match)
-    keeper_impact = TheStatsApiBronzeService._match_impact(defeated_keeper, match)
-
-    assert scorer_impact["score"] > keeper_impact["score"]
-    assert scorer_impact["category"] == "Decisivo"
-    assert "1 gol" in scorer_impact["reasons"]
-    assert keeper_impact["category"] == "Destaque defensivo"
-    assert all("passes certos" not in reason for reason in keeper_impact["reasons"])
 
 
 def test_apply_position_inference_is_shared_between_match_detail_and_reference_pool() -> None:
@@ -3849,9 +3740,8 @@ def test_thestatsapi_opening_match_sample_feeds_web_contract(
     assert payload["comparison_bars"][0]["home_pct"] == 100.0
     assert payload["match_story"][0] == "Mexico controlou a criação: 1,46 xG contra 0,07."
     assert payload["match_story"][1] == "A equipe também finalizou mais: 14 a 5."
-    assert payload["player_impacts"][0]["player_name"] == "Raul"
-    assert payload["player_impacts"][0]["radar"][0]["axis"] == "Ataque"
-    assert payload["players"][0]["impact_score"] > 0
+    assert payload["players"][0]["radar"][0]["axis"] == "Ataque"
+    assert payload["players"][0]["profile_score"] > 0
     assert payload["players"][0]["macroposition"] == "Centroavante"
     assert payload["players"][0]["api_position_group"] == "Atacante"
     assert payload["players"][0]["inferred_role"] == "Centroavante"
