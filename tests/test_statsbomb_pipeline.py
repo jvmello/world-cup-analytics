@@ -143,6 +143,100 @@ def test_silver_events_keeps_fields_needed_for_per90_aggregates(tmp_path: Path, 
     assert row["tactics"] == {"formation": "4-3-3"}
 
 
+def test_silver_events_keeps_pass_and_carry_destinations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regression: build_silver_events used to drop pass/carry end-locations
+    # and the pass recipient's name entirely — bronze already has them
+    # (statsbombpy's flatten produces plain [x, y] list columns, confirmed
+    # against real 2022 data), but build_silver_events rebuilds the frame
+    # column-by-column, so anything not explicitly pulled here is silently
+    # lost. These feed progressive-pass/carry detection, a real pass map,
+    # and per-player action maps with a real end point (StatsBomb parity
+    # redesign, phase B).
+    monkeypatch.setattr(silver, "BRONZE_BASE_PATH", tmp_path / "bronze")
+    monkeypatch.setattr(silver, "SILVER_BASE_PATH", tmp_path / "silver")
+
+    events = pd.DataFrame(
+        [
+            {
+                "id": "ev1", "match_id": "1", "type": "Pass", "team_id": 10, "team": "Brazil",
+                "player_id": 100, "player": "Neymar", "location": "[60.0, 40.0]",
+                "minute": 12, "second": 5,
+                "pass_end_location": "[80.0, 35.0]", "pass_recipient": "Vinícius Júnior",
+            },
+            {
+                "id": "ev2", "match_id": "1", "type": "Carry", "team_id": 10, "team": "Brazil",
+                "player_id": 100, "player": "Neymar", "location": "[60.0, 40.0]",
+                "minute": 13, "second": 0,
+                "carry_end_location": "[70.0, 42.0]",
+            },
+        ]
+    )
+    (tmp_path / "bronze/2022").mkdir(parents=True)
+    events.to_parquet(tmp_path / "bronze/2022/events.parquet", index=False)
+
+    result = silver.build_silver_events(2022)
+
+    pass_row = result.iloc[0]
+    assert pass_row["pass_end_x"] == 80.0
+    assert pass_row["pass_end_y"] == 35.0
+    assert pass_row["pass_recipient_name"] == "Vinícius Júnior"
+
+    carry_row = result.iloc[1]
+    assert carry_row["carry_end_x"] == 70.0
+    assert carry_row["carry_end_y"] == 42.0
+
+
+def test_silver_shots_splits_shot_end_location_into_goal_mouth_coordinates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Regression: shot_end_location rode along unprocessed as a raw bronze
+    # passthrough column — never split into named y/z fields a penalty/shot-
+    # placement diagram can consume directly (StatsBomb parity redesign,
+    # phase B). Real StatsBomb shape: [x, y] when the shot never reaches the
+    # goal line (blocked/wayward), [x, y, z] once it does (on target/goal) —
+    # only y (goal-mouth left-right) and z (height) matter for placement.
+    monkeypatch.setattr(silver, "BRONZE_BASE_PATH", tmp_path / "bronze")
+    monkeypatch.setattr(silver, "SILVER_BASE_PATH", tmp_path / "silver")
+
+    events = pd.DataFrame(
+        [
+            {
+                "id": "s1", "match_id": "1", "type": "Shot", "team_id": 10, "team": "Brazil",
+                "player_id": 100, "player": "Neymar", "location": "[110.0, 38.0]",
+                "minute": 30, "second": 0,
+                "shot_statsbomb_xg": 0.4, "shot_outcome": "Goal",
+                "shot_body_part": "Right Foot", "shot_type": "Open Play",
+                "shot_end_location": "[120.0, 43.3, 1.4]",
+            },
+            {
+                "id": "s2", "match_id": "1", "type": "Shot", "team_id": 10, "team": "Brazil",
+                "player_id": 100, "player": "Neymar", "location": "[95.0, 38.0]",
+                "minute": 60, "second": 0,
+                "shot_statsbomb_xg": 0.05, "shot_outcome": "Blocked",
+                "shot_body_part": "Left Foot", "shot_type": "Open Play",
+                "shot_end_location": "[104.1, 39.4]",
+            },
+        ]
+    )
+    matches = pd.DataFrame([{"match_id": "1", "home_team": "Brazil", "away_team": "Croatia"}])
+    (tmp_path / "bronze/2022").mkdir(parents=True)
+    events.to_parquet(tmp_path / "bronze/2022/events.parquet", index=False)
+    matches.to_parquet(tmp_path / "bronze/2022/matches.parquet", index=False)
+
+    result = silver.build_silver_shots(2022)
+
+    goal_row = result[result["shot_id"] == "s1"].iloc[0]
+    assert goal_row["shot_end_y"] == 43.3
+    assert goal_row["shot_end_z"] == 1.4
+
+    blocked_row = result[result["shot_id"] == "s2"].iloc[0]
+    assert blocked_row["shot_end_y"] == 39.4
+    # A 2-element shot_end_location has no z — `_get_list_value` returns
+    # None, but a mixed None/float64 column promotes None to NaN (same
+    # gotcha `_clean`/`_player_key` already guard against elsewhere).
+    assert pd.isna(blocked_row["shot_end_z"])
+
+
 def _sample_silver(tmp_path: Path) -> None:
     # match_id is an int column throughout (matching real bronze/silver data,
     # not a string) — that's load-bearing for the regression below: mixing

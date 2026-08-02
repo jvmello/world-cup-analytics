@@ -139,6 +139,7 @@ def build_silver_events(edition_year: int) -> pd.DataFrame:
     silver["pass_goal_assist"] = _column_or_none(events, "pass_goal_assist")
     silver["pass_shot_assist"] = _column_or_none(events, "pass_shot_assist")
     silver["pass_recipient_id"] = _column_or_none(events, "pass_recipient_id")
+    silver["pass_recipient_name"] = _column_or_none(events, "pass_recipient")
     silver["foul_committed_card"] = _column_or_none(events, "foul_committed_card")
     silver["bad_behaviour_card"] = _column_or_none(events, "bad_behaviour_card")
     silver["substitution_replacement_id"] = _column_or_none(events, "substitution_replacement_id")
@@ -163,6 +164,18 @@ def build_silver_events(edition_year: int) -> pd.DataFrame:
     silver["goalkeeper_type"] = _column_or_none(events, "goalkeeper_type")
     silver["goalkeeper_outcome"] = _column_or_none(events, "goalkeeper_outcome")
     silver["tactics"] = _column_or_none(events, "tactics")
+    # Destination coordinates — bronze already has these (statsbombpy's flatten
+    # produces them as plain [x, y] list columns, confirmed against real 2022
+    # data), just never carried past this rebuild-from-scratch DataFrame.
+    # Unlocks progressive passes/carries, a real pass map (not just origin
+    # points), and per-player action maps with a real end point instead of
+    # falling back to the start location. `carry_end_location` has no analog
+    # start-side gap — Carry events already get `x`/`y` above like every
+    # other event type — only the destination was missing.
+    silver["pass_end_x"] = _column_or_none(events, "pass_end_location").apply(lambda v: _get_list_value(v, 0))
+    silver["pass_end_y"] = _column_or_none(events, "pass_end_location").apply(lambda v: _get_list_value(v, 1))
+    silver["carry_end_x"] = _column_or_none(events, "carry_end_location").apply(lambda v: _get_list_value(v, 0))
+    silver["carry_end_y"] = _column_or_none(events, "carry_end_location").apply(lambda v: _get_list_value(v, 1))
 
     output_path = SILVER_BASE_PATH / "events" / f"edition_year={edition_year}.parquet"
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -205,6 +218,14 @@ def build_silver_shots(edition_year: int) -> pd.DataFrame:
     silver["is_on_target"] = silver["shot_outcome"].astype(str).isin(["Goal", "Saved", "Saved to Post"])
     silver["is_penalty"] = _column_or_none(silver, "shot_type").astype(str).str.lower().eq("penalty")
     silver["has_360"] = not frames.empty
+    # `shot_end_location` is [x, y] for a shot that never reaches the goal
+    # line (blocked/wayward — index 0 is the pitch x where it stopped, not
+    # meaningful for goal-mouth placement) or [x, y, z] once it does (on
+    # target, past the line, or a goal — x is ~120, y/z are the goal-mouth
+    # placement). Named/split here for a penalty/shot-placement diagram —
+    # index 0 (pitch x) is deliberately not carried, only y/z matter for that.
+    silver["shot_end_y"] = _column_or_none(silver, "shot_end_location").apply(lambda v: _get_list_value(v, 1))
+    silver["shot_end_z"] = _column_or_none(silver, "shot_end_location").apply(lambda v: _get_list_value(v, 2))
 
     output_path = SILVER_BASE_PATH / "shots" / f"edition_year={edition_year}.parquet"
     output_path.parent.mkdir(parents=True, exist_ok=True)
