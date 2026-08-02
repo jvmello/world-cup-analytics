@@ -204,7 +204,7 @@ class GoldPayloadRepository:
         Returns None (not []) when Postgres itself is unreachable, so callers
         can tell "no rows for this edition" apart from "couldn't check"."""
         if table not in {
-            "matches", "match_players", "match_shots", "players_agg",
+            "matches", "match_players", "match_shots", "match_events", "players_agg",
             "teams_agg", "standings", "edition_summary",
         }:
             raise ValueError(f"Unknown gold table: {table}")

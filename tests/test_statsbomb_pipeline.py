@@ -331,6 +331,76 @@ def test_build_gold_substrate_shapes(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert player_row["xg"] == 0.5
     assert player_row["assists"] == 1
 
+    # _sample_silver's events fixture has no "type" column at all, so
+    # event_type is None for every row and none of them qualify as an
+    # "interesting" event — see test_build_match_event_rows_* below for the
+    # actual per-event-type coverage.
+    assert build.match_events == []
+
+
+def test_build_match_event_rows_classifies_pass_carry_and_defensive_events() -> None:
+    events = pd.DataFrame(
+        [
+            # Progressive pass: gain of 25 pitch units, completed (no outcome).
+            {
+                "event_id": "e1", "match_id": "1", "event_type": "Pass", "team_id": 10,
+                "team_name": "Brazil", "player_id": 100, "player_name": "Neymar",
+                "minute": 12, "x": 40.0, "y": 30.0, "pass_end_x": 65.0, "pass_end_y": 35.0,
+                "pass_outcome": None, "pass_recipient_name": "Vinícius Júnior",
+            },
+            # Short, non-progressive, incomplete pass.
+            {
+                "event_id": "e2", "match_id": "1", "event_type": "Pass", "team_id": 10,
+                "team_name": "Brazil", "player_id": 100, "player_name": "Neymar",
+                "minute": 20, "x": 40.0, "y": 30.0, "pass_end_x": 42.0, "pass_end_y": 31.0,
+                "pass_outcome": "Incomplete", "pass_recipient_name": None,
+            },
+            # Carry into the final third (x < 80 <= end_x) — always "completed".
+            {
+                "event_id": "e3", "match_id": "1", "event_type": "Carry", "team_id": 10,
+                "team_name": "Brazil", "player_id": 100, "player_name": "Neymar",
+                "minute": 25, "x": 75.0, "y": 30.0, "carry_end_x": 82.0, "carry_end_y": 32.0,
+            },
+            # Won tackle.
+            {
+                "event_id": "e4", "match_id": "1", "event_type": "Duel", "team_id": 20,
+                "team_name": "Croatia", "player_id": 200, "player_name": "Modrić",
+                "minute": 30, "x": 60.0, "y": 40.0, "duel_type": "Tackle", "duel_outcome": "Won",
+            },
+            # Failed recovery.
+            {
+                "event_id": "e5", "match_id": "1", "event_type": "Ball Recovery", "team_id": 20,
+                "team_name": "Croatia", "player_id": 200, "player_name": "Modrić",
+                "minute": 35, "x": 55.0, "y": 40.0, "ball_recovery_recovery_failure": True,
+            },
+            # Clearance — no outcome concept, always "completed".
+            {
+                "event_id": "e6", "match_id": "1", "event_type": "Clearance", "team_id": 20,
+                "team_name": "Croatia", "player_id": 200, "player_name": "Modrić",
+                "minute": 40, "x": 10.0, "y": 40.0,
+            },
+        ]
+    )
+
+    rows = serving.build_match_event_rows(2022, events)
+    by_id = {row["event_id"]: row for row in rows}
+
+    assert by_id["e1"]["progressive"] is True
+    assert by_id["e1"]["completed"] is True
+    assert by_id["e1"]["end_x"] == 65.0
+    assert by_id["e1"]["recipient_name"] == "Vinícius Júnior"
+
+    assert by_id["e2"]["progressive"] is False
+    assert by_id["e2"]["completed"] is False
+
+    assert by_id["e3"]["progressive"] is True
+    assert by_id["e3"]["completed"] is True
+    assert by_id["e3"]["end_x"] == 82.0
+
+    assert by_id["e4"]["completed"] is True
+    assert by_id["e5"]["completed"] is False
+    assert by_id["e6"]["completed"] is True
+
 
 def test_match_player_impact_score_stays_unset_for_statsbomb(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

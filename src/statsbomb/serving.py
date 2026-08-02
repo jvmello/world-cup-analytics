@@ -669,6 +669,99 @@ def build_match_shot_rows(edition_year: int, shots: pd.DataFrame) -> list[dict[s
     return rows
 
 
+_MATCH_EVENT_TYPES = ("Pass", "Carry", "Pressure", "Ball Recovery", "Duel", "Interception", "Block", "Clearance")
+
+
+def build_match_event_rows(edition_year: int, events: pd.DataFrame) -> list[dict[str, Any]]:
+    """One row per "interesting" event (pass/carry/pressure/duel/
+    interception/recovery/block/clearance) — the event-level granularity
+    gold.match_players/players_agg (per-match/per-edition aggregates) don't
+    carry, needed for a real pass map, per-player action map, and the
+    momentum chart's pressing/progression series (StatsBomb parity redesign,
+    phase C). Shots already have their own gold.match_shots table, not
+    duplicated here.
+
+    `completed` means something different per event_type — `pass_outcome`
+    null for a Pass, a won Duel/Interception (`_string_contains` on the
+    outcome text, same "won"/"success" match as `_event_per90_aggregates`),
+    a Ball Recovery that didn't fail, or simple event presence for
+    Carry/Block/Clearance (StatsBomb doesn't tag those with any outcome at
+    all) — same best-effort "editorial reading" already applied to every
+    other StatsBomb-derived metric in this pipeline. `progressive` (Pass/
+    Carry only) mirrors the reference Aula_Cbf dashboard's own formula:
+    gains >=10 pitch units toward goal, or carries the ball into the final
+    third.
+    """
+    if events.empty or "event_type" not in events.columns:
+        return []
+    subset = events[events["event_type"].isin(_MATCH_EVENT_TYPES)].copy()
+    if subset.empty:
+        return []
+
+    subset["x"] = pd.to_numeric(subset.get("x"), errors="coerce")
+    subset["y"] = pd.to_numeric(subset.get("y"), errors="coerce")
+    is_pass = subset["event_type"].eq("Pass")
+    is_carry = subset["event_type"].eq("Carry")
+
+    end_x = pd.Series(float("nan"), index=subset.index)
+    end_y = pd.Series(float("nan"), index=subset.index)
+    if "pass_end_x" in subset.columns:
+        end_x = end_x.mask(is_pass, pd.to_numeric(subset["pass_end_x"], errors="coerce"))
+        end_y = end_y.mask(is_pass, pd.to_numeric(subset["pass_end_y"], errors="coerce"))
+    if "carry_end_x" in subset.columns:
+        end_x = end_x.mask(is_carry, pd.to_numeric(subset["carry_end_x"], errors="coerce"))
+        end_y = end_y.mask(is_carry, pd.to_numeric(subset["carry_end_y"], errors="coerce"))
+    subset["end_x"] = end_x
+    subset["end_y"] = end_y
+
+    completed = pd.Series(float("nan"), index=subset.index, dtype=object)
+    if "pass_outcome" in subset.columns:
+        completed = completed.mask(is_pass, subset["pass_outcome"].isna())
+    completed = completed.mask(is_carry, True)
+    is_duel = subset["event_type"].eq("Duel")
+    if "duel_outcome" in subset.columns:
+        completed = completed.mask(is_duel, _string_contains(subset["duel_outcome"], "won", "success"))
+    is_interception = subset["event_type"].eq("Interception")
+    if "interception_outcome" in subset.columns:
+        completed = completed.mask(is_interception, _string_contains(subset["interception_outcome"], "won", "success"))
+    is_recovery = subset["event_type"].eq("Ball Recovery")
+    if "ball_recovery_recovery_failure" in subset.columns:
+        completed = completed.mask(is_recovery, ~subset["ball_recovery_recovery_failure"].fillna(False).astype(bool))
+    is_block_or_clearance = subset["event_type"].isin({"Block", "Clearance"})
+    completed = completed.mask(is_block_or_clearance, True)
+    subset["completed"] = completed
+
+    gain = subset["end_x"] - subset["x"]
+    enters_final_third = subset["x"].lt(80) & subset["end_x"].ge(80)
+    subset["progressive"] = ((gain.ge(10) | enters_final_third) & (is_pass | is_carry)).fillna(False)
+
+    subset["recipient_name"] = (
+        subset["pass_recipient_name"].where(is_pass, None) if "pass_recipient_name" in subset.columns else None
+    )
+    subset["counterpress"] = (
+        subset["counterpress"].fillna(False).astype(bool) if "counterpress" in subset.columns else False
+    )
+
+    subset = subset.dropna(subset=["match_id", "event_id"])
+    if subset.empty:
+        return []
+    subset["edition_year"] = edition_year
+    subset["match_id"] = subset["match_id"].apply(lambda v: str(int(v)) if pd.notna(v) else None)
+    subset["event_id"] = subset["event_id"].astype(str)
+    subset["team_id"] = subset["team_id"].apply(lambda v: str(int(v)) if pd.notna(v) else None)
+    subset["player_id"] = subset["player_id"].apply(lambda v: str(int(v)) if pd.notna(v) else None)
+    subset["payload"] = [{} for _ in range(len(subset))]
+
+    columns = [
+        "edition_year", "match_id", "event_id", "event_type", "team_id", "team_name",
+        "player_id", "player_name", "minute", "x", "y", "end_x", "end_y",
+        "completed", "progressive", "counterpress", "recipient_name", "payload",
+    ]
+    output = subset[columns].astype(object)
+    output = output.where(pd.notnull(output), None)
+    return output.to_dict("records")
+
+
 def build_players_agg_rows(
     edition_year: int,
     match_player_rows: list[dict[str, Any]],
@@ -945,6 +1038,7 @@ def build_gold_substrate(edition_year: int) -> GoldServingBuild:
     match_rows = build_match_rows(edition_year, matches, events, shots)
     match_player_rows = build_match_player_rows(edition_year, matches, lineups, events, shots)
     match_shot_rows = build_match_shot_rows(edition_year, shots)
+    match_event_rows = build_match_event_rows(edition_year, events)
     teams_agg_rows = build_teams_agg_rows(edition_year, match_rows)
 
     return GoldServingBuild(
@@ -952,6 +1046,7 @@ def build_gold_substrate(edition_year: int) -> GoldServingBuild:
         matches=match_rows,
         match_players=match_player_rows,
         match_shots=match_shot_rows,
+        match_events=match_event_rows,
         players_agg=build_players_agg_rows(edition_year, match_player_rows),
         teams_agg=teams_agg_rows,
         standings=build_standings_rows(edition_year, match_rows),

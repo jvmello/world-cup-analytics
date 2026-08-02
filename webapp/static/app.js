@@ -1157,6 +1157,21 @@
     };
   })();
 
+  // Reusable full-pitch (120×80) SVG base — stripes + PITCH.markings, the
+  // exact drawing `shotMap` already did inline. Any new pitch-based chart
+  // (pass map, player action map, pressure heat map) starts from this
+  // instead of re-duplicating the stripe/markings loops the way
+  // `playerShotMap`'s separate cropped single-box view already does.
+  function pitchBaseSvg({ ariaLabel = "Campo de futebol", title = null, style = "" } = {}) {
+    const svg = svgNode("svg", { viewBox: "0 0 120 80", class: "pitch-svg", role: "img", "aria-label": ariaLabel, style });
+    if (title) svg.append(svgNode("title", {}, title));
+    for (let band = 0; band < 10; band += 1) {
+      svg.append(svgNode("rect", { x: 1 + band * 11.8, y: 1, width: 11.8, height: 78, class: `pitch-stripe${band % 2 ? " is-alt" : ""}` }));
+    }
+    PITCH.markings.forEach(([tag, attrs]) => svg.append(svgNode(tag, { ...attrs, class: "pitch-line" })));
+    return svg;
+  }
+
   const PENALTY_SHOT_TYPES = new Set(["penalty", "shootout"]);
 
   function isPenaltyShot(item) {
@@ -1215,18 +1230,11 @@
       return { item, x: isAway ? 120 - x : x, y: isAway ? 80 - y : y, teamIndex };
     }).filter(Boolean);
     if (!shots.length) return emptyState("Mapa de chutes indisponível", "Não há coordenadas de finalização para esta edição.");
-    const svg = svgNode("svg", {
-      viewBox: "0 0 120 80",
-      class: "pitch-svg",
-      role: "img",
-      "aria-label": `Campo com ${shots.length} finalizações`,
+    const svg = pitchBaseSvg({
+      ariaLabel: `Campo com ${shots.length} finalizações`,
+      title: "Mapa de finalizações. Gols aparecem em destaque.",
       style: matchPalette(home, away, kits),
     });
-    svg.append(svgNode("title", {}, "Mapa de finalizações. Gols aparecem em destaque."));
-    for (let band = 0; band < 10; band += 1) {
-      svg.append(svgNode("rect", { x: 1 + band * 11.8, y: 1, width: 11.8, height: 78, class: `pitch-stripe${band % 2 ? " is-alt" : ""}` }));
-    }
-    PITCH.markings.forEach(([tag, attrs]) => svg.append(svgNode(tag, { ...attrs, class: "pitch-line" })));
     shots.forEach(({ item, x, y, teamIndex }) => {
       const goal = Boolean(item?.is_goal) || String(item?.shot_outcome).toLowerCase() === "goal";
       const cx = Math.max(1, Math.min(119, x));
@@ -1277,6 +1285,238 @@
         node("span", { class: "shot-symbol-legend", text: "Círculo = chute · Estrela = gol · Tamanho = xG · Cor = seleção" }),
       ]),
     ]);
+  }
+
+  function passMap(actionEvents, match, kits = null) {
+    const home = match?.home_team, away = match?.away_team;
+    const passes = (actionEvents || [])
+      .filter(event => event.event_type === "Pass" && event.progressive
+        && number(event.x) !== null && number(event.y) !== null
+        && number(event.end_x) !== null && number(event.end_y) !== null)
+      .map(event => {
+        const isAway = away && event.team_name === away;
+        const teamIndex = isAway ? 1 : 0;
+        // Away side mirrored (180°), same convention shotMap already uses —
+        // StatsBomb records each event from the *acting* team's own attacking
+        // direction, so both sides would otherwise appear to attack toward x=120.
+        const x = isAway ? 120 - number(event.x) : number(event.x);
+        const y = isAway ? 80 - number(event.y) : number(event.y);
+        const endX = isAway ? 120 - number(event.end_x) : number(event.end_x);
+        const endY = isAway ? 80 - number(event.end_y) : number(event.end_y);
+        return { item: event, x, y, endX, endY, teamIndex };
+      });
+    if (!passes.length) return emptyState("Mapa de passes indisponível", "Não há passes progressivos com coordenadas para esta partida.");
+    const svg = pitchBaseSvg({
+      ariaLabel: `Campo com ${passes.length} passes progressivos`,
+      title: "Passes progressivos — avançam pelo menos 10m em direção ao gol ou entram no terço final.",
+      style: matchPalette(home, away, kits),
+    });
+    passes.forEach(({ item, x, y, endX, endY, teamIndex }) => {
+      const color = kitColor(kits, item.team_name, teamIndex);
+      const completed = item.completed !== false;
+      const tooltip = `${formatValue(item.minute)}' · ${item.player_name || "Jogador"} · ${displayTeamName(item.team_name)}`
+        + `${item.recipient_name ? ` → ${item.recipient_name}` : ""} · passe progressivo ${completed ? "completo" : "incompleto"}`;
+      const line = svgNode("line", {
+        x1: x, y1: y, x2: endX, y2: endY,
+        class: `pass-line team-${teamIndex}${completed ? "" : " is-incomplete"}`,
+        style: `stroke:${color}`,
+        tabindex: "0",
+        "aria-label": tooltip,
+      });
+      svg.append(attachChartTooltip(line, tooltip));
+      svg.append(svgNode("circle", { cx: endX, cy: endY, r: .8, class: "pass-end", style: `fill:${color}` }));
+    });
+    return node("div", { class: "pitch-wrap" }, [
+      svg,
+      node("div", { class: "chart-legend" }, [
+        home ? node("span", {}, [node("i", { class: "legend-dot", style: `--team-color:${kitColor(kits, home, 0)}` }), displayTeamName(home)]) : null,
+        away ? node("span", {}, [node("i", { class: "legend-dot", style: `--team-color:${kitColor(kits, away, 1)}` }), displayTeamName(away)]) : null,
+        node("span", { class: "shot-symbol-legend", text: "Linha sólida = completo · Linha tracejada = incompleto · Ponto = destino" }),
+      ]),
+    ]);
+  }
+
+  function pressureHeatmap(actionEvents, match, kits = null) {
+    const pressures = (actionEvents || []).filter(event =>
+      event.event_type === "Pressure" && number(event.x) !== null && number(event.y) !== null
+    );
+    if (!pressures.length) return emptyState("Mapa de pressão indisponível", "Não há eventos de pressão com coordenadas para esta partida.");
+    const cols = 12, rows = 8, cellWidth = 120 / cols, cellHeight = 80 / rows;
+    // Two separate per-team pitches, not mirrored — StatsBomb already
+    // records each event from the acting team's own attacking direction, so
+    // "high x" already means "pressing high up the pitch" for *both* teams
+    // on their own grid. Mirroring only matters when overlaying both teams
+    // on one shared pitch (shotMap/passMap), which this isn't.
+    function buildGrid(teamName) {
+      const grid = Array.from({ length: rows }, () => Array(cols).fill(0));
+      pressures.filter(event => event.team_name === teamName).forEach(event => {
+        const col = Math.min(cols - 1, Math.max(0, Math.floor(number(event.x) / cellWidth)));
+        const row = Math.min(rows - 1, Math.max(0, Math.floor(number(event.y) / cellHeight)));
+        grid[row][col] += 1;
+      });
+      return grid;
+    }
+    function renderTeamGrid(teamName, teamIndex) {
+      const grid = buildGrid(teamName);
+      const total = grid.flat().reduce((sum, count) => sum + count, 0);
+      const max = Math.max(...grid.flat(), 1);
+      const color = kitColor(kits, teamName, teamIndex);
+      const svg = pitchBaseSvg({
+        ariaLabel: `Mapa de pressão de ${displayTeamName(teamName)}`,
+        title: `Densidade de pressões de ${displayTeamName(teamName)} por região do campo.`,
+      });
+      grid.forEach((rowValues, rowIndex) => {
+        rowValues.forEach((count, colIndex) => {
+          if (!count) return;
+          const opacity = Math.max(.1, count / max);
+          const tooltip = `${displayTeamName(teamName)} · ${count} pressõe${count === 1 ? "" : "s"} nesta região`;
+          const rect = svgNode("rect", {
+            x: colIndex * cellWidth, y: rowIndex * cellHeight, width: cellWidth, height: cellHeight,
+            class: "pressure-cell", style: `fill:${color};opacity:${opacity.toFixed(2)}`,
+            tabindex: "0", "aria-label": tooltip,
+          });
+          svg.append(attachChartTooltip(rect, tooltip));
+        });
+      });
+      return node("div", { class: "pitch-wrap team-split-panel" }, [
+        node("p", { class: "team-split-label", text: `${displayTeamName(teamName)} · ${total} pressões` }),
+        svg,
+      ]);
+    }
+    const home = match?.home_team, away = match?.away_team;
+    return node("div", { class: "team-split-grid" }, [
+      home ? renderTeamGrid(home, 0) : null,
+      away ? renderTeamGrid(away, 1) : null,
+    ].filter(Boolean));
+  }
+
+  function passNetwork(actionEvents, match, kits = null) {
+    const passes = (actionEvents || []).filter(event =>
+      event.event_type === "Pass" && event.completed && event.player_name && event.recipient_name
+      && number(event.x) !== null && number(event.y) !== null
+    );
+    if (!passes.length) return emptyState("Rede de passes indisponível", "Não há passes completos com recebedor identificado para esta partida.");
+
+    // Node position = each player's own average pass-origin location (a
+    // standard pass-network proxy for "where they mostly operated");
+    // edges collapse both passing directions between a pair into one
+    // connection count, capped to the 14 most involved players per team so
+    // the diagram stays readable instead of a full 22-player tangle
+    // (StatsBomb's open data doesn't reliably expose starting-XI/first-
+    // substitution timing in this generic reading path, so no lineup-based
+    // cutoff is applied — an editorial simplification, not an official
+    // pass network).
+    function buildTeamNetwork(teamName) {
+      const positions = new Map();
+      const edgeCounts = new Map();
+      passes.filter(event => event.team_name === teamName).forEach(event => {
+        const passer = event.player_name, recipient = event.recipient_name;
+        const x = number(event.x), y = number(event.y);
+        if (!positions.has(passer)) positions.set(passer, { sumX: 0, sumY: 0, count: 0 });
+        const passerPos = positions.get(passer);
+        passerPos.sumX += x; passerPos.sumY += y; passerPos.count += 1;
+        if (recipient !== passer) {
+          const key = [passer, recipient].sort().join("|");
+          edgeCounts.set(key, (edgeCounts.get(key) || 0) + 1);
+        }
+      });
+      const nodes = [...positions.entries()]
+        .map(([name, pos]) => ({ name, x: pos.sumX / pos.count, y: pos.sumY / pos.count, passes: pos.count }))
+        .sort((a, b) => b.passes - a.passes)
+        .slice(0, 14);
+      if (!nodes.length) return null;
+      const nodeNames = new Set(nodes.map(item => item.name));
+      const edges = [...edgeCounts.entries()]
+        .map(([key, count]) => { const [a, b] = key.split("|"); return { a, b, count }; })
+        .filter(edge => nodeNames.has(edge.a) && nodeNames.has(edge.b));
+      return { nodes, edges };
+    }
+
+    function renderTeamNetwork(teamName, teamIndex) {
+      const network = buildTeamNetwork(teamName);
+      if (!network) return null;
+      const color = kitColor(kits, teamName, teamIndex);
+      const maxPasses = Math.max(...network.nodes.map(item => item.passes), 1);
+      const maxEdge = Math.max(...network.edges.map(edge => edge.count), 1);
+      const byName = new Map(network.nodes.map(item => [item.name, item]));
+      const svg = pitchBaseSvg({
+        ariaLabel: `Rede de passes de ${displayTeamName(teamName)}`,
+        title: `Rede de passes de ${displayTeamName(teamName)} — tamanho do nó indica volume de passes, espessura da linha indica conexões mais fortes.`,
+      });
+      network.edges.forEach(edge => {
+        const from = byName.get(edge.a), to = byName.get(edge.b);
+        if (!from || !to) return;
+        const width = Math.max(.3, edge.count / maxEdge * 2.2);
+        const tooltip = `${edge.a} ↔ ${edge.b} · ${edge.count} passe${edge.count === 1 ? "" : "s"}`;
+        const line = svgNode("line", {
+          x1: from.x, y1: from.y, x2: to.x, y2: to.y,
+          class: "network-edge", style: `stroke:${color};stroke-width:${width.toFixed(2)}`,
+          tabindex: "0", "aria-label": tooltip,
+        });
+        svg.append(attachChartTooltip(line, tooltip));
+      });
+      network.nodes.forEach(item => {
+        const radius = Math.max(1.4, item.passes / maxPasses * 4.2);
+        const tooltip = `${item.name} · ${item.passes} passe${item.passes === 1 ? "" : "s"}`;
+        const circle = svgNode("circle", {
+          cx: item.x, cy: item.y, r: radius, class: "network-node", style: `fill:${color}`,
+          tabindex: "0", "aria-label": tooltip,
+        });
+        svg.append(attachChartTooltip(circle, tooltip));
+      });
+      return node("div", { class: "pitch-wrap team-split-panel" }, [
+        node("p", { class: "team-split-label", text: displayTeamName(teamName) }),
+        svg,
+      ]);
+    }
+
+    const home = match?.home_team, away = match?.away_team;
+    const panels = [home ? renderTeamNetwork(home, 0) : null, away ? renderTeamNetwork(away, 1) : null].filter(Boolean);
+    if (!panels.length) return emptyState("Rede de passes indisponível", "Não há passes completos com recebedor identificado para esta partida.");
+    return node("div", { class: "team-split-grid" }, panels);
+  }
+
+  const ACTION_TYPE_LABELS = {
+    Pass: "Passe", Carry: "Condução", Pressure: "Pressão", "Ball Recovery": "Recuperação",
+    Duel: "Duelo", Interception: "Interceptação", Block: "Bloqueio", Clearance: "Corte",
+  };
+  const ACTION_TYPE_COLORS = {
+    Pass: "#4fc3f7", Carry: "#ffb74d", Pressure: "#e57373", "Ball Recovery": "#81c784",
+    Duel: "#ba68c8", Interception: "#4dd0e1", Block: "#f06292", Clearance: "#a1887f",
+  };
+
+  function playerActionMap(actionEvents, player) {
+    const mine = (actionEvents || []).filter(event =>
+      event.player_name === player.player_name && number(event.x) !== null && number(event.y) !== null
+    );
+    if (!mine.length) return null;
+    // Single-player view, no team mirroring needed — StatsBomb already
+    // records every event from the acting player's own attacking direction
+    // (x=120 is always the goal they're attacking), the same reasoning
+    // shotMap/passMap mirror the *away* team's coordinates for.
+    const svg = pitchBaseSvg({
+      ariaLabel: `Ações de ${player.player_name} no campo`,
+      title: "Ações registradas no campo: passes, conduções, pressões, desarmes e mais.",
+    });
+    mine.forEach(event => {
+      const x = number(event.x), y = number(event.y);
+      const endX = number(event.end_x), endY = number(event.end_y);
+      const color = ACTION_TYPE_COLORS[event.event_type] || "var(--accent)";
+      if (endX !== null && endY !== null) {
+        svg.append(svgNode("line", { x1: x, y1: y, x2: endX, y2: endY, class: "action-line", style: `stroke:${color}` }));
+      }
+      const label = ACTION_TYPE_LABELS[event.event_type] || event.event_type;
+      const tooltip = `${formatValue(event.minute)}' · ${label}${event.completed === false ? " · não completou" : event.completed === true ? " · completou" : ""}`;
+      const point = svgNode("circle", {
+        cx: x, cy: y, r: .9, class: "action-point", style: `--team-color:${color}`,
+        tabindex: "0", "aria-label": tooltip,
+      });
+      svg.append(attachChartTooltip(point, tooltip));
+    });
+    const legend = [...new Set(mine.map(event => event.event_type))].map(type =>
+      node("span", {}, [node("i", { class: "legend-dot", style: `--team-color:${ACTION_TYPE_COLORS[type] || "var(--accent)"}` }), ACTION_TYPE_LABELS[type] || type])
+    );
+    return node("div", { class: "pitch-wrap player-action-map" }, [svg, node("div", { class: "chart-legend" }, legend)]);
   }
 
   function xgFlowPlot(rows, kits = null) {
@@ -1378,29 +1618,38 @@
     ]);
   }
 
-  function momentumChart(momentum, match, kits = null) {
-    const buckets = momentum?.buckets || [];
-    if (!buckets.length) return emptyState("Momentum indisponível", "Dados insuficientes para calcular o momentum da partida.");
+  const MOMENTUM_MODES = [
+    { id: "xg", label: "xG", unit: "xG", value: side => number(side.xg) || 0, note: "xG por janela de 5 minutos, por equipe." },
+    { id: "shots", label: "Finalizações", unit: "finalizações", value: side => number(side.shots) || 0, note: "Finalizações por janela de 5 minutos, por equipe." },
+    {
+      id: "pressure", label: "Pressão", unit: "ações",
+      value: side => (number(side.pressures) || 0) + (number(side.counterpress) || 0),
+      note: "Pressões e counterpress por janela de 5 minutos, por equipe.",
+    },
+    {
+      id: "progression", label: "Progressão", unit: "ações",
+      value: side => (number(side.progressive_passes) || 0) + (number(side.progressive_carries) || 0) + (number(side.offensive_recoveries) || 0),
+      note: "Passes/conduções progressivos e recuperações ofensivas por janela de 5 minutos, por equipe.",
+    },
+  ];
+
+  function momentumBarsChart(buckets, match, kits, mode, bucketMinutes) {
     const width = 760, height = 260, pad = 48;
-    const maxValue = Math.max(...buckets.map(bucket => Math.max(number(bucket.home?.xg) || 0, number(bucket.away?.xg) || 0)), 0.1);
+    const maxValue = Math.max(...buckets.map(bucket => Math.max(mode.value(bucket.home), mode.value(bucket.away))), 0.1);
     const barWidth = (width - pad * 2) / buckets.length;
     const midY = height / 2;
     const homeColor = kitColor(kits, match?.home_team, 0);
     const awayColor = kitColor(kits, match?.away_team, 1);
-    const svg = svgNode("svg", {
-      viewBox: `0 0 ${width} ${height}`,
-      role: "img",
-      "aria-label": "Momentum da partida por xG em janelas de 5 minutos",
-    });
-    svg.append(svgNode("title", {}, "xG acumulado por janela de 5 minutos, por equipe."));
+    const svg = svgNode("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": `Momentum da partida — ${mode.label}` });
+    svg.append(svgNode("title", {}, mode.note));
     svg.append(svgNode("line", { x1: pad, y1: midY, x2: width - pad, y2: midY, class: "chart-gridline" }));
     buckets.forEach((bucket, index) => {
       const x = pad + index * barWidth;
-      const homeValue = number(bucket.home?.xg) || 0;
-      const awayValue = number(bucket.away?.xg) || 0;
+      const homeValue = mode.value(bucket.home);
+      const awayValue = mode.value(bucket.away);
       const homeHeight = homeValue / maxValue * (midY - 10);
       const awayHeight = awayValue / maxValue * (midY - 10);
-      const tooltip = `${bucket.start}'–${bucket.end}' · ${displayTeamName(match?.home_team)}: ${formatValue(homeValue)} xG (${bucket.home?.shots || 0} finalizações) · ${displayTeamName(match?.away_team)}: ${formatValue(awayValue)} xG (${bucket.away?.shots || 0} finalizações)`;
+      const tooltip = `${bucket.start}'–${bucket.end}' · ${displayTeamName(match?.home_team)}: ${formatValue(homeValue)} ${mode.unit} · ${displayTeamName(match?.away_team)}: ${formatValue(awayValue)} ${mode.unit}`;
       const homeBar = svgNode("rect", {
         x: x + 1, y: midY - homeHeight, width: Math.max(1, barWidth - 2), height: homeHeight,
         style: `fill:${homeColor}`, tabindex: "0", "aria-label": tooltip,
@@ -1414,7 +1663,7 @@
     });
     for (let tick = 0; tick <= 4; tick += 1) {
       const x = pad + (width - pad * 2) * tick / 4;
-      const minute = Math.round(buckets.length * (momentum.bucket_minutes || 5) * tick / 4);
+      const minute = Math.round(buckets.length * bucketMinutes * tick / 4);
       svg.append(svgNode("text", { x, y: height - 8, class: "chart-axis", "text-anchor": "middle" }, `${minute}'`));
     }
     return node("div", { class: "svg-chart" }, [
@@ -1424,6 +1673,31 @@
         node("span", {}, [node("i", { class: "legend-dot is-away" }), teamLabel(match?.away_team)]),
       ]),
     ]);
+  }
+
+  function momentumChart(momentum, match, kits = null) {
+    const buckets = momentum?.buckets || [];
+    if (!buckets.length) return emptyState("Momentum indisponível", "Dados insuficientes para calcular o momentum da partida.");
+    const series = momentum.series || {};
+    const modes = MOMENTUM_MODES.filter(mode => series[mode.id]);
+    if (!modes.length) return emptyState("Momentum indisponível", "Dados insuficientes para calcular o momentum da partida.");
+    let active = modes[0];
+    const chart = node("div", {});
+    const tabs = attachTabListKeyNav(node("div", { class: "segmented-control momentum-mode-switch", role: "tablist", "aria-label": "Métrica do momentum" }));
+    const draw = () => {
+      tabs.querySelectorAll("button").forEach(button => {
+        const selected = button.dataset.mode === active.id;
+        button.classList.toggle("is-active", selected);
+        button.setAttribute("aria-selected", String(selected));
+      });
+      chart.replaceChildren(momentumBarsChart(buckets, match, kits, active, momentum.bucket_minutes || 5));
+    };
+    tabs.replaceChildren(...modes.map(mode => node("button", {
+      type: "button", role: "tab", text: mode.label, "data-mode": mode.id,
+      onclick: () => { active = mode; draw(); },
+    })));
+    draw();
+    return node("div", { class: "momentum-panel" }, [tabs, chart]);
   }
 
   function mirroredComparison(rows, phase = false) {
@@ -4219,6 +4493,9 @@
       ["Visão geral", "#match-overview"],
       ["Momentum", "#match-momentum"],
       ["Finalizações & xG", "#match-finalizations"],
+      ["Mapa de passes", "#match-pass-map"],
+      ["Rede de passes", "#match-pass-network"],
+      ["Mapa de pressão", "#match-pressure-map"],
       ["Jogadores", "#match-players"],
       ["Momentos", "#match-moments"],
       ["Escalações", "#match-lineups"],
@@ -5239,7 +5516,7 @@
     closeButton.focus();
   }
 
-  function playerExplorer(players = []) {
+  function playerExplorer(players = [], actionEvents = []) {
     const rows = players.filter(player => player.player_id && number(player.minutes_played) > 0);
     if (!rows.length) return emptyState("Jogadores indisponíveis", "As estatísticas individuais ainda não estão disponíveis para esta partida.");
     let selected = rows[0];
@@ -5328,6 +5605,7 @@
     }
 
     function drawDetail() {
+      const actionMap = playerActionMap(actionEvents, selected);
       detail.replaceChildren(
         node("div", { class: "player-detail-head" }, [
           node("div", {}, [
@@ -5350,7 +5628,8 @@
           ["Passes certos", selected.accurate_passes],
           ["Precisão passe", selected.pass_accuracy !== null && selected.pass_accuracy !== undefined ? `${formatValue(selected.pass_accuracy)}%` : null],
           ["Ações defensivas", defensiveActions(selected)],
-        ].map(([key, value]) => node("div", {}, [node("dt", { text: key }), node("dd", { text: formatValue(value) })])))
+        ].map(([key, value]) => node("div", {}, [node("dt", { text: key }), node("dd", { text: formatValue(value) })]))),
+        actionMap
       );
     }
 
@@ -5516,7 +5795,12 @@
     fragment.append(section("Visão geral da partida", null, matchOverview(data, match), "wide-chart match-overview", "match-overview"));
     if (data.momentum) fragment.append(section("Momentum da partida", null, momentumChart(data.momentum, match, matchKits(match)), "wide-chart", "match-momentum"));
     fragment.append(section("Finalizações & xG", null, finalizationsPanel(data, match), "wide-chart finalizations-section", "match-finalizations"));
-    fragment.append(section("Jogadores da partida", null, playerExplorer(data.players || []), "wide-chart", "match-players"));
+    if (data.action_events && data.action_events.length) {
+      fragment.append(section("Mapa de passes", null, passMap(data.action_events, match, matchKits(match)), "wide-chart", "match-pass-map"));
+      fragment.append(section("Rede de passes", null, passNetwork(data.action_events, match, matchKits(match)), "wide-chart", "match-pass-network"));
+      fragment.append(section("Mapa de pressão", null, pressureHeatmap(data.action_events, match, matchKits(match)), "wide-chart", "match-pressure-map"));
+    }
+    fragment.append(section("Jogadores da partida", null, playerExplorer(data.players || [], data.action_events || []), "wide-chart", "match-players"));
     fragment.append(section("Momentos do jogo", null, matchMoments(data.events || [], match), "", "match-moments"));
     const lineups = [
       lineupPanel(data.lineups?.home, data.players || [], data.events || []),

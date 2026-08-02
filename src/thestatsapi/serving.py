@@ -43,6 +43,10 @@ def build_gold_substrate(
         "matches": matches,
         "match_players": _match_player_rows(year, details),
         "match_shots": _match_shot_rows(year, details),
+        # Not materialized for 2026 — TheStatsAPI's own bronze bundles don't
+        # carry a StatsBomb-shaped discrete event log; pass/action maps for
+        # 2026 render through its own request-time payload path instead.
+        "match_events": [],
         "players_agg": players_agg,
         "teams_agg": _team_rows(year, teams),
         "standings": standings,

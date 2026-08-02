@@ -1380,6 +1380,17 @@ class DataService:
             mine = match_players[match_players["match_id"].astype(str) == str(match_id)]
             players = self._records(mine)
 
+        # Event-level feed (pass/carry/pressure/duel/interception/recovery/
+        # block/clearance, one row per event) — powers the pass map, the
+        # per-player action map, and momentum's pressing/progression series.
+        # gold.match_players/match_shots are per-match *aggregates*; this is
+        # the only gold table with real per-event granularity (StatsBomb
+        # parity redesign, phase C).
+        match_events = self._gold_substrate_frame(year, "match_events")
+        action_events: list[dict[str, Any]] = []
+        if not match_events.empty and "match_id" in match_events.columns:
+            action_events = self._records(match_events[match_events["match_id"].astype(str) == str(match_id)])
+
         stats_comparison = self._generic_stats_comparison(match, mine, shot_map)
         comparison_bars = self.thestatsapi._comparison_bars(match, stats_comparison)
         # `_match_story` reads `shot.get("xg")` — this substrate's shot_map only
@@ -1388,7 +1399,7 @@ class DataService:
         story_shots = [{**shot, "xg": shot.get("xg", shot.get("statsbomb_xg"))} for shot in shot_map]
         match_story = self.thestatsapi._match_story(match, stats_comparison, players, story_shots)
         match_story = match_story + self._generic_tactical_notes(match, stats_comparison)
-        momentum = self._generic_momentum(match, shot_map)
+        momentum = self._generic_momentum(match, shot_map, action_events)
 
         return {
             "year": year,
@@ -1399,6 +1410,7 @@ class DataService:
             "xg_flow": xg_flow,
             "lineups": {},
             "events": [],
+            "action_events": action_events,
             "stats_comparison": stats_comparison,
             "comparison_bars": comparison_bars,
             "match_story": match_story,
@@ -1408,42 +1420,78 @@ class DataService:
 
     @staticmethod
     def _generic_momentum(
-        match: dict[str, Any], shot_map: list[dict[str, Any]], bucket_minutes: int = 5
+        match: dict[str, Any],
+        shot_map: list[dict[str, Any]],
+        action_events: list[dict[str, Any]],
+        bucket_minutes: int = 5,
     ) -> dict[str, Any]:
-        """Momentum v1 for StatsBomb editions — xG/shots per 5-minute bucket,
-        computed live from the same `shot_map` already built for
-        "Finalizações & xG" (no new gold table). Matches the reference
-        Aula_Cbf dashboard's own momentum model exactly: pure event-count/xG
-        signal, no possession or territory model. Pressure/counterpress/
-        progressive-action series need per-event gold storage that doesn't
-        exist yet (only per-match player totals) — deferred to the phase
-        that also unlocks pass/carry destinations."""
+        """Momentum for StatsBomb editions — xG/shots per 5-minute bucket
+        from `shot_map` (already built for "Finalizações & xG"), plus
+        pressing/progression counts from `gold.match_events` (phase C's new
+        event-level table). Matches the reference Aula_Cbf dashboard's own
+        momentum model exactly: pure event-count/xG signal, no possession or
+        territory model."""
         home, away = match.get("home_team"), match.get("away_team")
         if not home or not away:
             return {"bucket_minutes": bucket_minutes, "buckets": [], "series": {}}
-        minutes = [number(shot.get("minute")) or 0 for shot in shot_map] or [0]
-        final_minute = max(max(minutes), 90)
+        shot_minutes = [number(shot.get("minute")) or 0 for shot in shot_map]
+        event_minutes = [number(event.get("minute")) or 0 for event in action_events]
+        final_minute = max([*shot_minutes, *event_minutes, 90])
         bucket_count = math.ceil((final_minute + 1) / bucket_minutes)
-        buckets = [
-            {
-                "start": index * bucket_minutes,
-                "end": (index + 1) * bucket_minutes,
-                "home": {"xg": 0.0, "shots": 0},
-                "away": {"xg": 0.0, "shots": 0},
+
+        def empty_side() -> dict[str, Any]:
+            return {
+                "xg": 0.0, "shots": 0, "pressures": 0, "counterpress": 0,
+                "progressive_passes": 0, "progressive_carries": 0, "offensive_recoveries": 0,
             }
+
+        buckets = [
+            {"start": index * bucket_minutes, "end": (index + 1) * bucket_minutes, "home": empty_side(), "away": empty_side()}
             for index in range(bucket_count)
         ]
+
+        def bucket_index(minute: float) -> int:
+            return min(int(minute // bucket_minutes), bucket_count - 1)
+
         for shot in shot_map:
             team = shot.get("team_name")
             side = "home" if team == home else "away" if team == away else None
             if side is None:
                 continue
-            minute = number(shot.get("minute")) or 0
-            index = min(int(minute // bucket_minutes), bucket_count - 1)
+            index = bucket_index(number(shot.get("minute")) or 0)
             xg = number(shot.get("xg", shot.get("statsbomb_xg"))) or 0.0
             buckets[index][side]["xg"] = round(buckets[index][side]["xg"] + xg, 3)
             buckets[index][side]["shots"] += 1
-        return {"bucket_minutes": bucket_minutes, "buckets": buckets, "series": {"xg": ["xg"], "shots": ["shots"]}}
+
+        for event in action_events:
+            team = event.get("team_name")
+            side = "home" if team == home else "away" if team == away else None
+            if side is None:
+                continue
+            index = bucket_index(number(event.get("minute")) or 0)
+            bucket_side = buckets[index][side]
+            event_type = event.get("event_type")
+            if event_type == "Pressure":
+                bucket_side["pressures"] += 1
+            if event.get("counterpress"):
+                bucket_side["counterpress"] += 1
+            if event_type == "Pass" and event.get("progressive"):
+                bucket_side["progressive_passes"] += 1
+            elif event_type == "Carry" and event.get("progressive"):
+                bucket_side["progressive_carries"] += 1
+            elif event_type == "Ball Recovery" and event.get("completed") and (number(event.get("x")) or 0) >= 80:
+                bucket_side["offensive_recoveries"] += 1
+
+        return {
+            "bucket_minutes": bucket_minutes,
+            "buckets": buckets,
+            "series": {
+                "xg": ["xg"],
+                "shots": ["shots"],
+                "pressure": ["pressures", "counterpress"],
+                "progression": ["progressive_passes", "progressive_carries", "offensive_recoveries"],
+            },
+        }
 
     @staticmethod
     def _generic_stats_comparison(

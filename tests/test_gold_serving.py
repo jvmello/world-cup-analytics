@@ -235,6 +235,7 @@ def test_build_gold_substrate_collects_phase_one_tables(tmp_path: Path) -> None:
         "matches": 1,
         "match_players": 2,
         "match_shots": 1,
+        "match_events": 0,
         "players_agg": 4,
         "teams_agg": 2,
         "standings": 2,

@@ -49,6 +49,7 @@ GOLD_TABLES = (
     "matches",
     "match_players",
     "match_shots",
+    "match_events",
     "players_agg",
     "teams_agg",
     "standings",
@@ -156,6 +157,30 @@ SCHEMA_STATEMENTS = (
         payload JSONB NOT NULL DEFAULT '{}'::jsonb,
         built_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY (edition_year, match_id, shot_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS gold.match_events (
+        edition_year INTEGER NOT NULL,
+        match_id TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        event_type TEXT,
+        team_id TEXT,
+        team_name TEXT,
+        player_id TEXT,
+        player_name TEXT,
+        minute NUMERIC,
+        x NUMERIC,
+        y NUMERIC,
+        end_x NUMERIC,
+        end_y NUMERIC,
+        completed BOOLEAN,
+        progressive BOOLEAN,
+        counterpress BOOLEAN,
+        recipient_name TEXT,
+        payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+        built_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (edition_year, match_id, event_id)
     )
     """,
     """
@@ -300,6 +325,11 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "payload",
         "match_internal_id", "team_internal_id", "player_internal_id",
     ),
+    "match_events": (
+        "edition_year", "match_id", "event_id", "event_type", "team_id", "team_name",
+        "player_id", "player_name", "minute", "x", "y", "end_x", "end_y",
+        "completed", "progressive", "counterpress", "recipient_name", "payload",
+    ),
     "players_agg": (
         "edition_year", "scope", "player_id", "player_name", "team_id",
         "team_name", "position", "resolved_position", "benchmark_position",
@@ -339,6 +369,7 @@ class GoldServingBuild:
     matches: list[dict[str, Any]]
     match_players: list[dict[str, Any]]
     match_shots: list[dict[str, Any]]
+    match_events: list[dict[str, Any]]
     players_agg: list[dict[str, Any]]
     teams_agg: list[dict[str, Any]]
     standings: list[dict[str, Any]]
