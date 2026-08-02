@@ -402,6 +402,61 @@ def test_build_match_event_rows_classifies_pass_carry_and_defensive_events() -> 
     assert by_id["e6"]["completed"] is True
 
 
+def test_event_per90_aggregates_computes_progressive_pressured_and_long_ball_metrics() -> None:
+    # Regression for phase D of the StatsBomb parity redesign: these three
+    # families of metrics feed webapp.player_analytics's "Progressão"/"Passe"/
+    # "Passe longo" radar dimensions, which were completely empty (0%
+    # coverage) for every source — including 2026 — before this.
+    events = pd.DataFrame(
+        [
+            # Progressive pass (gain 25, completed).
+            {
+                "match_id": "1", "player_id": 100, "event_type": "Pass",
+                "x": 40.0, "pass_end_x": 65.0, "pass_outcome": None,
+                "under_pressure": False, "pass_length": 25.0,
+            },
+            # Non-progressive, pressured, completed pass.
+            {
+                "match_id": "1", "player_id": 100, "event_type": "Pass",
+                "x": 40.0, "pass_end_x": 42.0, "pass_outcome": None,
+                "under_pressure": True, "pass_length": 2.0,
+            },
+            # Pressured, incomplete pass.
+            {
+                "match_id": "1", "player_id": 100, "event_type": "Pass",
+                "x": 40.0, "pass_end_x": 41.0, "pass_outcome": "Incomplete",
+                "under_pressure": True, "pass_length": 1.0,
+            },
+            # Long ball, completed.
+            {
+                "match_id": "1", "player_id": 100, "event_type": "Pass",
+                "x": 20.0, "pass_end_x": 55.0, "pass_outcome": None,
+                "under_pressure": False, "pass_length": 35.0,
+            },
+            # Progressive carry into the final third (x < 80 <= end_x).
+            {
+                "match_id": "1", "player_id": 100, "event_type": "Carry",
+                "x": 75.0, "carry_end_x": 84.0,
+                "pass_outcome": None, "under_pressure": False, "pass_length": None,
+            },
+        ]
+    )
+
+    aggregates = serving._event_per90_aggregates(events)
+    key = ("1", "100")
+
+    # Two progressive passes: gain-25 (first row) and the gain-35 long ball
+    # (fourth row) both clear the >=10 threshold — progressive and "long
+    # ball" aren't mutually exclusive categories.
+    assert aggregates["progressive_passes"].get(key) == 2
+    assert aggregates["progressive_carries"].get(key) == 1
+    assert aggregates["progressive_distance"].get(key) == 25.0 + 35.0 + 9.0
+    assert aggregates["pressured_passes"].get(key) == 2
+    assert aggregates["pressured_passes_completed"].get(key) == 1
+    assert aggregates["total_long_balls"].get(key) == 1
+    assert aggregates["accurate_long_balls"].get(key) == 1
+
+
 def test_match_player_impact_score_stays_unset_for_statsbomb(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

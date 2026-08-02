@@ -272,6 +272,14 @@ class DataService:
         if shots.empty:
             return shots
         shots = shots.rename(columns={"xg": "statsbomb_xg"})
+        # Goal-mouth placement rides inside `payload` (see
+        # src/statsbomb/serving.py::build_match_shot_rows) — flattened here
+        # so every consumer gets plain top-level fields, same precedent as
+        # `_apply_nickname_to_frame`'s player_nickname handling.
+        if "payload" in shots.columns:
+            shots = shots.copy()
+            shots["shot_end_y"] = shots["payload"].apply(lambda v: (v or {}).get("shot_end_y") if isinstance(v, dict) else None)
+            shots["shot_end_z"] = shots["payload"].apply(lambda v: (v or {}).get("shot_end_z") if isinstance(v, dict) else None)
         matches = self._rename_gold_matches(self._gold_substrate_frame(year, "matches"))
         if matches.empty:
             return shots
@@ -1023,6 +1031,9 @@ class DataService:
                 "shot_type",
                 "is_goal",
                 "is_on_target",
+                "is_penalty",
+                "shot_end_y",
+                "shot_end_z",
             )
             if column in frame.columns
         ]

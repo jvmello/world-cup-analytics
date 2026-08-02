@@ -1476,6 +1476,55 @@
     return node("div", { class: "team-split-grid" }, panels);
   }
 
+  function penaltyGoalDiagram(shots, match) {
+    const penalties = (shots || []).filter(shot => shot.is_penalty && number(shot.shot_end_y) !== null);
+    if (!penalties.length) return emptyState("Sem pênaltis", "Não houve cobranças de pênalti (em jogo ou na disputa) nesta partida.");
+    // StatsBomb tags both in-game and shootout kicks as shot_type=="Penalty"
+    // (confirmed against real 2022 data) — `is_penalty` already covers both,
+    // no separate shootout handling needed here. Goal frame bounds (y width,
+    // z height) are the standard fixed convention for this coordinate space,
+    // not derived from the data — a shot wide/over the bar still plots
+    // outside the rectangle, which is the point.
+    const goalY0 = 36, goalY1 = 44, goalZ0 = 0, goalZ1 = 2.67;
+    const viewY0 = 32, viewY1 = 48, viewZ0 = -1, viewZ1 = 4.5;
+    const width = 420, height = 320;
+    const scaleY = value => (value - viewY0) / (viewY1 - viewY0) * width;
+    const scaleZ = value => height - (value - viewZ0) / (viewZ1 - viewZ0) * height;
+    const svg = svgNode("svg", {
+      viewBox: `0 0 ${width} ${height}`,
+      class: "penalty-goal-svg",
+      role: "img",
+      "aria-label": `Boca do gol com ${penalties.length} cobranças de pênalti`,
+    });
+    svg.append(svgNode("title", {}, "Cobranças de pênalti — posição na boca do gol, na visão de quem chuta."));
+    svg.append(svgNode("line", { x1: 0, y1: scaleZ(0), x2: width, y2: scaleZ(0), class: "chart-gridline" }));
+    svg.append(svgNode("rect", {
+      x: scaleY(goalY0), y: scaleZ(goalZ1), width: scaleY(goalY1) - scaleY(goalY0), height: scaleZ(goalZ0) - scaleZ(goalZ1),
+      class: "goal-frame",
+    }));
+    penalties.forEach(shot => {
+      const cy = scaleY(number(shot.shot_end_y));
+      const cz = scaleZ(Math.max(0, number(shot.shot_end_z) || 0));
+      const goal = Boolean(shot.is_goal) || String(shot.shot_outcome).toLowerCase() === "goal";
+      const outcome = SHOT_OUTCOME_LABELS[String(shot.shot_outcome || "").toLowerCase()] || (goal ? "Gol" : "Não converteu");
+      const tooltip = `${shot.player_name || "Jogador"} · ${displayTeamName(shot.team_name)} · ${formatValue(shot.minute)}' · ${outcome}`;
+      const point = svgNode("circle", {
+        cx: cy, cy: cz, r: 8, class: `penalty-point${goal ? " is-goal" : " is-miss"}`,
+        tabindex: "0", "aria-label": tooltip,
+      });
+      svg.append(attachChartTooltip(point, tooltip));
+    });
+    const converted = penalties.filter(shot => Boolean(shot.is_goal) || String(shot.shot_outcome).toLowerCase() === "goal").length;
+    return node("div", { class: "penalty-diagram-wrap" }, [
+      svg,
+      node("div", { class: "chart-legend" }, [
+        node("span", {}, [node("i", { class: "legend-dot is-goal-dot" }), "Gol"]),
+        node("span", {}, [node("i", { class: "legend-dot is-miss-dot" }), "Não converteu"]),
+        node("span", { text: `${converted} de ${penalties.length} convertidos` }),
+      ]),
+    ]);
+  }
+
   const ACTION_TYPE_LABELS = {
     Pass: "Passe", Carry: "Condução", Pressure: "Pressão", "Ball Recovery": "Recuperação",
     Duel: "Duelo", Interception: "Interceptação", Block: "Bloqueio", Clearance: "Corte",
@@ -4493,6 +4542,7 @@
       ["Visão geral", "#match-overview"],
       ["Momentum", "#match-momentum"],
       ["Finalizações & xG", "#match-finalizations"],
+      ["Pênaltis", "#match-penalties"],
       ["Mapa de passes", "#match-pass-map"],
       ["Rede de passes", "#match-pass-network"],
       ["Mapa de pressão", "#match-pressure-map"],
@@ -5795,6 +5845,9 @@
     fragment.append(section("Visão geral da partida", null, matchOverview(data, match), "wide-chart match-overview", "match-overview"));
     if (data.momentum) fragment.append(section("Momentum da partida", null, momentumChart(data.momentum, match, matchKits(match)), "wide-chart", "match-momentum"));
     fragment.append(section("Finalizações & xG", null, finalizationsPanel(data, match), "wide-chart finalizations-section", "match-finalizations"));
+    if ((data.shot_map || []).some(shot => shot.is_penalty)) {
+      fragment.append(section("Pênaltis", null, penaltyGoalDiagram(data.shot_map, match), "", "match-penalties"));
+    }
     if (data.action_events && data.action_events.length) {
       fragment.append(section("Mapa de passes", null, passMap(data.action_events, match, matchKits(match)), "wide-chart", "match-pass-map"));
       fragment.append(section("Rede de passes", null, passNetwork(data.action_events, match, matchKits(match)), "wide-chart", "match-pass-network"));

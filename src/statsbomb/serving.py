@@ -169,6 +169,16 @@ def _clean(value: Any) -> Any:
     return value if pd.notna(value) else None
 
 
+def _accuracy(numerator: Any, denominator: Any) -> float | None:
+    """Percentage, `None` when there's no attempt to divide by — same
+    pattern `pass_accuracy` already uses inline in `build_players_agg_rows`,
+    factored out here since `pressured_pass_accuracy`/`long_pass_accuracy`
+    need the identical computation at both match and edition scope."""
+    if not denominator:
+        return None
+    return round(float(numerator or 0) / float(denominator) * 100, 1)
+
+
 def _group_name(edition_year: int, team_name: Any, raw_group: Any) -> Any:
     raw_group = _clean(raw_group)
     if raw_group:
@@ -340,6 +350,34 @@ def _grouped_event_counts(events: pd.DataFrame, mask: "pd.Series[bool]") -> dict
     return counts
 
 
+def _grouped_event_sum(events: pd.DataFrame, mask: "pd.Series[bool]", values: "pd.Series[float]") -> dict[tuple[str, str], float]:
+    """Sum of `values[mask]`, one total per (match_id, player_id) — the
+    summing counterpart to `_grouped_event_counts`, used for distance-based
+    metrics (progressive_distance) rather than simple counts."""
+    if events.empty:
+        return {}
+    subset_mask = mask & values.notna()
+    if not subset_mask.any():
+        return {}
+    sums: dict[tuple[str, str], float] = {}
+    for idx in events.index[subset_mask]:
+        key = _player_key(events.at[idx, "match_id"], events.at[idx, "player_id"])
+        if key is None:
+            continue
+        sums[key] = sums.get(key, 0.0) + float(values.at[idx])
+    return sums
+
+
+def _progressive_flag(x: "pd.Series[float]", end_x: "pd.Series[float]") -> "pd.Series[bool]":
+    """A pass/carry counts as progressive if it gains >=10 pitch units toward
+    goal or crosses into the final third — same formula the reference
+    Aula_Cbf dashboard uses (`_is_progressive_pass`/`_is_progressive_carry`),
+    shared with `build_match_event_rows`."""
+    gain = end_x - x
+    enters_final_third = x.lt(80) & end_x.ge(80)
+    return (gain.ge(10) | enters_final_third).fillna(False)
+
+
 def _string_contains(series: "pd.Series[Any]", *needles: str) -> "pd.Series[bool]":
     lowered = series.astype(str).str.lower()
     result = pd.Series(False, index=series.index)
@@ -368,10 +406,30 @@ def _event_per90_aggregates(events: pd.DataFrame) -> dict[str, dict[tuple[str, s
     - `recoveries` excludes recoveries flagged `ball_recovery_recovery_failure`
       (StatsBomb's own flag for "the recovery attempt failed").
     - `saves` matches `goalkeeper_type` containing "saved".
+    - `progressive_passes`/`progressive_carries`/`progressive_distance`
+      (phase B/D of the StatsBomb parity redesign): a pass or carry counts as
+      progressive if it gains >=10 pitch units toward goal or crosses into
+      the final third (`_progressive_flag`) — needs `pass_end_x`/
+      `carry_end_x` from silver.py's phase B extraction. `progressive_distance`
+      sums the forward gain across both progressive passes and carries
+      combined (matches `OUTFIELD_RADAR_CONFIG`'s "Progressão" dimension,
+      which expects one combined field, not separate pass/carry totals).
+    - `pressured_passes`/`pressured_passes_completed`: `Pass` events with
+      `under_pressure` truthy; completed = no `pass_outcome`. Feeds
+      `pressured_pass_accuracy` (computed by the caller) and matches
+      `player_analytics.VOLUME_DENOMINATORS`'s existing (previously always-
+      empty, for every source) `pressured_passes` denominator.
+    - `total_long_balls`/`accurate_long_balls`: `Pass` events with
+      `pass_length >= 30` (same threshold the reference Aula_Cbf dashboard
+      uses for "long pass"); completed = no `pass_outcome`. Named to match
+      TheStatsAPI's own existing (but, for StatsBomb, never-before-populated)
+      `total_long_balls`/`accurate_long_balls`/`long_pass_accuracy` fields.
     Deferred (not attempted here — too ambiguous or need more silver work to
-    do properly): `big_chances_created`, `long_pass_accuracy`,
-    `pressured_pass_accuracy`, `final_third_pressures`, `xa`, `formation`,
-    `aerial_won` (see above — not just deferred, confirmed not derivable).
+    do properly): `big_chances_created`, `final_third_pressures`, `xa`,
+    `formation`, `pressures_faced` (would need matching a *different*
+    player's Pressure events to whoever had the ball at that moment — no
+    reliable timing-proximity join built), `aerial_won` (see above — not
+    just deferred, confirmed not derivable).
     """
     if events.empty or "event_type" not in events.columns:
         return {}
@@ -408,6 +466,29 @@ def _event_per90_aggregates(events: pd.DataFrame) -> dict[str, dict[tuple[str, s
         aggregates["saves"] = _grouped_event_counts(
             events, event_type.eq("Goal Keeper") & _string_contains(events["goalkeeper_type"], "saved")
         )
+    if "pass_end_x" in events.columns or "carry_end_x" in events.columns:
+        x = pd.to_numeric(events.get("x"), errors="coerce")
+        is_pass = event_type.eq("Pass")
+        is_carry = event_type.eq("Carry")
+        end_x = pd.Series(float("nan"), index=events.index)
+        if "pass_end_x" in events.columns:
+            end_x = end_x.mask(is_pass, pd.to_numeric(events["pass_end_x"], errors="coerce"))
+        if "carry_end_x" in events.columns:
+            end_x = end_x.mask(is_carry, pd.to_numeric(events["carry_end_x"], errors="coerce"))
+        progressive = (is_pass | is_carry) & _progressive_flag(x, end_x)
+        aggregates["progressive_passes"] = _grouped_event_counts(events, progressive & is_pass)
+        aggregates["progressive_carries"] = _grouped_event_counts(events, progressive & is_carry)
+        aggregates["progressive_distance"] = _grouped_event_sum(events, progressive, (end_x - x).clip(lower=0))
+    if "under_pressure" in events.columns and "pass_outcome" in events.columns:
+        pressured_pass = event_type.eq("Pass") & events["under_pressure"].fillna(False).astype(bool)
+        aggregates["pressured_passes"] = _grouped_event_counts(events, pressured_pass)
+        aggregates["pressured_passes_completed"] = _grouped_event_counts(
+            events, pressured_pass & events["pass_outcome"].isna()
+        )
+    if "pass_length" in events.columns and "pass_outcome" in events.columns:
+        long_pass = event_type.eq("Pass") & pd.to_numeric(events["pass_length"], errors="coerce").ge(30)
+        aggregates["total_long_balls"] = _grouped_event_counts(events, long_pass)
+        aggregates["accurate_long_balls"] = _grouped_event_counts(events, long_pass & events["pass_outcome"].isna())
     aggregates["pressures"] = _grouped_event_counts(events, event_type.eq("Pressure"))
     if "counterpress" in events.columns:
         aggregates["counterpressures"] = _grouped_event_counts(
@@ -628,6 +709,21 @@ def build_match_player_rows(
                 "saves": per90.get("saves", {}).get(key, 0),
                 "pressures": per90.get("pressures", {}).get(key, 0),
                 "counterpressures": per90.get("counterpressures", {}).get(key, 0),
+                "progressive_passes": per90.get("progressive_passes", {}).get(key, 0),
+                "progressive_carries": per90.get("progressive_carries", {}).get(key, 0),
+                "progressive_distance": round(per90.get("progressive_distance", {}).get(key, 0.0), 1),
+                "pressured_passes": per90.get("pressured_passes", {}).get(key, 0),
+                "pressured_passes_completed": per90.get("pressured_passes_completed", {}).get(key, 0),
+                "pressured_pass_accuracy": _accuracy(
+                    per90.get("pressured_passes_completed", {}).get(key, 0),
+                    per90.get("pressured_passes", {}).get(key, 0),
+                ),
+                "total_long_balls": per90.get("total_long_balls", {}).get(key, 0),
+                "accurate_long_balls": per90.get("accurate_long_balls", {}).get(key, 0),
+                "long_pass_accuracy": _accuracy(
+                    per90.get("accurate_long_balls", {}).get(key, 0),
+                    per90.get("total_long_balls", {}).get(key, 0),
+                ),
                 "rating": None,
                 "impact_score": None,
                 "stats": {
@@ -663,7 +759,18 @@ def build_match_shot_rows(edition_year: int, shots: pd.DataFrame) -> list[dict[s
                 "is_goal": bool(shot.get("is_goal")),
                 "is_on_target": bool(shot.get("is_on_target")),
                 "is_penalty": bool(shot.get("is_penalty")),
-                "payload": {"has_360": bool(shot.get("has_360"))},
+                # Goal-mouth placement (y/height) — only meaningful for shots
+                # that reached the goal line (see silver.py's build_silver_shots
+                # docstring); rides in `payload` rather than a new column,
+                # same precedent as `has_360`. Feeds the penalty diagram
+                # (StatsBomb parity redesign) — `is_penalty` already covers
+                # both in-game and shootout kicks, StatsBomb tags both as
+                # shot_type=="Penalty".
+                "payload": {
+                    "has_360": bool(shot.get("has_360")),
+                    "shot_end_y": number(shot.get("shot_end_y")),
+                    "shot_end_z": number(shot.get("shot_end_z")),
+                },
             }
         )
     return rows
@@ -731,9 +838,7 @@ def build_match_event_rows(edition_year: int, events: pd.DataFrame) -> list[dict
     completed = completed.mask(is_block_or_clearance, True)
     subset["completed"] = completed
 
-    gain = subset["end_x"] - subset["x"]
-    enters_final_third = subset["x"].lt(80) & subset["end_x"].ge(80)
-    subset["progressive"] = ((gain.ge(10) | enters_final_third) & (is_pass | is_carry)).fillna(False)
+    subset["progressive"] = (_progressive_flag(subset["x"], subset["end_x"]) & (is_pass | is_carry)).fillna(False)
 
     subset["recipient_name"] = (
         subset["pass_recipient_name"].where(is_pass, None) if "pass_recipient_name" in subset.columns else None
@@ -781,6 +886,8 @@ def build_players_agg_rows(
         "passes", "accurate_passes", "key_passes", "duels_won",
         "successful_dribbles", "tackles", "interceptions", "clearances",
         "recoveries", "saves", "pressures", "counterpressures",
+        "progressive_passes", "progressive_carries", "progressive_distance",
+        "pressured_passes", "pressured_passes_completed", "total_long_balls", "accurate_long_balls",
     )
     grouped = frame.groupby("player_id", as_index=False).agg(
         player_name=("player_name", "first"),
@@ -833,6 +940,14 @@ def build_players_agg_rows(
                 "saves": number(row.get("saves")),
                 "pressures": number(row.get("pressures")),
                 "counterpressures": number(row.get("counterpressures")),
+                "progressive_passes": number(row.get("progressive_passes")),
+                "progressive_carries": number(row.get("progressive_carries")),
+                "progressive_distance": round(number(row.get("progressive_distance")) or 0.0, 1),
+                "pressured_passes": number(row.get("pressured_passes")),
+                "pressured_pass_accuracy": _accuracy(row.get("pressured_passes_completed"), row.get("pressured_passes")),
+                "total_long_balls": number(row.get("total_long_balls")),
+                "accurate_long_balls": number(row.get("accurate_long_balls")),
+                "long_pass_accuracy": _accuracy(row.get("accurate_long_balls"), row.get("total_long_balls")),
                 "rating": None,
                 "impact_score": None,
                 "radar": [],

@@ -326,6 +326,15 @@ tbody tr:last-child td { border-bottom: 0; }
 .network-edge:hover, .network-edge:focus-visible { opacity: .9; }
 .network-node { stroke: #fff; stroke-width: .28; vector-effect: non-scaling-stroke; opacity: .9; }
 .network-node:hover, .network-node:focus-visible { stroke: var(--danger); stroke-width: .6; outline: none; }
+.penalty-diagram-wrap { border: 1px solid var(--line); padding: clamp(10px, 2vw, 22px); background: #163f2d; max-width: 460px; }
+.penalty-diagram-wrap svg { display: block; width: 100%; }
+.goal-frame { fill: rgba(255,255,255,.08); stroke: #fff; stroke-width: 3; }
+.penalty-point { stroke: #fff; stroke-width: 1.5; opacity: .9; }
+.penalty-point.is-goal { fill: var(--success, #4caf50); }
+.penalty-point.is-miss { fill: var(--danger); }
+.penalty-point:hover, .penalty-point:focus-visible { stroke-width: 2.5; outline: none; }
+.legend-dot.is-goal-dot { background: var(--success, #4caf50); }
+.legend-dot.is-miss-dot { background: var(--danger); }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 13px; color: rgba(255,255,255,.72); font-size: 10px; font-weight: 750; text-transform: uppercase; }
 .chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .chart-tooltip {
