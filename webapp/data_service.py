@@ -13,7 +13,7 @@ import pandas as pd
 from .catalog import DEFAULT_EDITION, edition_catalog
 from .curation_repository import CurationRepository
 from .gold_payloads import GoldPayloadRepository
-from .thestatsapi_service import TheStatsApiBronzeService
+from .thestatsapi_service import TheStatsApiBronzeService, number
 
 
 EXPECTED_MATCHES = {
@@ -1344,7 +1344,10 @@ class DataService:
         thestatsapi's bronze bundles. Lineups/discrete events aren't available
         in this substrate, so those sections stay empty — the renderer already
         degrades those gracefully (matchMoments falls back to match.goals,
-        lineupPanel no-ops on a missing side)."""
+        lineupPanel no-ops on a missing side). `stats_comparison`/
+        `comparison_bars`/`match_story` reuse TheStatsAPI's own (already
+        stateless) `_comparison_bars`/`_match_story` — see
+        `_generic_stats_comparison`."""
         matches = self._with_stage_alias(self.matches_frame(year))
         if matches.empty or "match_id" not in matches.columns:
             return None
@@ -1372,9 +1375,20 @@ class DataService:
 
         match_players = self._gold_substrate_frame(year, "match_players")
         players: list[dict[str, Any]] = []
+        mine = match_players.iloc[0:0]
         if not match_players.empty and "match_id" in match_players.columns:
             mine = match_players[match_players["match_id"].astype(str) == str(match_id)]
             players = self._records(mine)
+
+        stats_comparison = self._generic_stats_comparison(match, mine, shot_map)
+        comparison_bars = self.thestatsapi._comparison_bars(match, stats_comparison)
+        # `_match_story` reads `shot.get("xg")` — this substrate's shot_map only
+        # carries `statsbomb_xg` (see `shots()`'s `map_columns`), so alias it
+        # here rather than touching the shared, source-agnostic function.
+        story_shots = [{**shot, "xg": shot.get("xg", shot.get("statsbomb_xg"))} for shot in shot_map]
+        match_story = self.thestatsapi._match_story(match, stats_comparison, players, story_shots)
+        match_story = match_story + self._generic_tactical_notes(match, stats_comparison)
+        momentum = self._generic_momentum(match, shot_map)
 
         return {
             "year": year,
@@ -1385,8 +1399,168 @@ class DataService:
             "xg_flow": xg_flow,
             "lineups": {},
             "events": [],
+            "stats_comparison": stats_comparison,
+            "comparison_bars": comparison_bars,
+            "match_story": match_story,
+            "momentum": momentum,
             "notice": None,
         }
+
+    @staticmethod
+    def _generic_momentum(
+        match: dict[str, Any], shot_map: list[dict[str, Any]], bucket_minutes: int = 5
+    ) -> dict[str, Any]:
+        """Momentum v1 for StatsBomb editions — xG/shots per 5-minute bucket,
+        computed live from the same `shot_map` already built for
+        "Finalizações & xG" (no new gold table). Matches the reference
+        Aula_Cbf dashboard's own momentum model exactly: pure event-count/xG
+        signal, no possession or territory model. Pressure/counterpress/
+        progressive-action series need per-event gold storage that doesn't
+        exist yet (only per-match player totals) — deferred to the phase
+        that also unlocks pass/carry destinations."""
+        home, away = match.get("home_team"), match.get("away_team")
+        if not home or not away:
+            return {"bucket_minutes": bucket_minutes, "buckets": [], "series": {}}
+        minutes = [number(shot.get("minute")) or 0 for shot in shot_map] or [0]
+        final_minute = max(max(minutes), 90)
+        bucket_count = math.ceil((final_minute + 1) / bucket_minutes)
+        buckets = [
+            {
+                "start": index * bucket_minutes,
+                "end": (index + 1) * bucket_minutes,
+                "home": {"xg": 0.0, "shots": 0},
+                "away": {"xg": 0.0, "shots": 0},
+            }
+            for index in range(bucket_count)
+        ]
+        for shot in shot_map:
+            team = shot.get("team_name")
+            side = "home" if team == home else "away" if team == away else None
+            if side is None:
+                continue
+            minute = number(shot.get("minute")) or 0
+            index = min(int(minute // bucket_minutes), bucket_count - 1)
+            xg = number(shot.get("xg", shot.get("statsbomb_xg"))) or 0.0
+            buckets[index][side]["xg"] = round(buckets[index][side]["xg"] + xg, 3)
+            buckets[index][side]["shots"] += 1
+        return {"bucket_minutes": bucket_minutes, "buckets": buckets, "series": {"xg": ["xg"], "shots": ["shots"]}}
+
+    @staticmethod
+    def _generic_stats_comparison(
+        match: dict[str, Any],
+        match_players: pd.DataFrame,
+        shot_map: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """StatsBomb counterpart to `TheStatsApiBronzeService._stats_comparison` —
+        same `{metric, section, <home_team>: value, <away_team>: value}` row
+        shape, so the shared `_match_story`/`_comparison_bars` and the
+        frontend's `matchOverview` all work unmodified. `ball_possession` and
+        fouls/cards aren't derivable from this substrate yet (no possession
+        sequencing or foul/card aggregation) — `matchOverview` already drops
+        metrics/groups that don't resolve, so they're just absent."""
+        home, away = match.get("home_team"), match.get("away_team")
+        if not home or not away:
+            return []
+        rows: list[dict[str, Any]] = []
+
+        def add(metric: str, section: str, home_value: Any, away_value: Any) -> None:
+            if home_value is None and away_value is None:
+                return
+            rows.append({"metric": metric, "section": section, home: home_value, away: away_value})
+
+        home_xg, away_xg = number(match.get("home_xg")), number(match.get("away_xg"))
+        add("expected_goals", "overview", home_xg, away_xg)
+        home_shots, away_shots = number(match.get("home_shots")), number(match.get("away_shots"))
+        add("total_shots", "overview", home_shots, away_shots)
+
+        on_target: dict[str, int] = {}
+        for shot in shot_map:
+            if shot.get("is_on_target"):
+                team = shot.get("team_name")
+                on_target[team] = on_target.get(team, 0) + 1
+        add(
+            "shots_on_target", "shots",
+            on_target.get(home, 0) if home_shots is not None else None,
+            on_target.get(away, 0) if away_shots is not None else None,
+        )
+
+        if not match_players.empty and "team_name" in match_players.columns:
+            columns = [
+                c for c in ("passes", "accurate_passes", "recoveries", "tackles", "interceptions", "counterpressures")
+                if c in match_players.columns
+            ]
+            sums = match_players.groupby("team_name")[columns].sum() if columns else pd.DataFrame()
+
+            def total(team: Any, column: str) -> float | None:
+                return number(sums.loc[team, column]) if team in sums.index and column in sums.columns else None
+
+            add("passes", "overview", total(home, "passes"), total(away, "passes"))
+            add("accurate_passes", "overview", total(home, "accurate_passes"), total(away, "accurate_passes"))
+            add("ball_recoveries", "defending", total(home, "recoveries"), total(away, "recoveries"))
+            add("tackles", "defending", total(home, "tackles"), total(away, "tackles"))
+            add("interceptions", "defending", total(home, "interceptions"), total(away, "interceptions"))
+            add("counterpressures", "pressing", total(home, "counterpressures"), total(away, "counterpressures"))
+
+        # Pressing metrics — computed once at build time in
+        # src/statsbomb/serving.py::build_match_rows (event-location based:
+        # high turnovers, passes under pressure, PPDA), stored directly on
+        # gold.matches' home_*/away_* columns, same pattern as home_xg/away_xg.
+        add(
+            "high_turnovers", "pressing",
+            number(match.get("home_high_turnovers")), number(match.get("away_high_turnovers")),
+        )
+        add(
+            "passes_under_pressure", "pressing",
+            number(match.get("home_passes_under_pressure")), number(match.get("away_passes_under_pressure")),
+        )
+        add("ppda", "pressing", number(match.get("home_ppda")), number(match.get("away_ppda")))
+        return rows
+
+    def _generic_tactical_notes(
+        self, match: dict[str, Any], stats_comparison: list[dict[str, Any]]
+    ) -> list[str]:
+        """Rule-based pressing notes appended to `match_story` for StatsBomb
+        editions — same trigger pattern as the reference Aula_Cbf dashboard's
+        tactical-notes generator (a gap in a pressing metric names the
+        leader), adapted to the metrics this substrate actually has: no xA
+        for StatsBomb (stays NULL, see src/statsbomb/serving.py's module
+        docstring), so PPDA/counterpress/high-turnovers gaps stand in."""
+        home, away = match.get("home_team"), match.get("away_team")
+        if not home or not away:
+            return []
+        by_metric = {row.get("metric"): row for row in stats_comparison}
+        fmt = self.thestatsapi._pt_br_number
+
+        def values(metric: str) -> tuple[float, float] | None:
+            row = by_metric.get(metric)
+            if not row:
+                return None
+            left, right = number(row.get(home)), number(row.get(away))
+            if left is None or right is None:
+                return None
+            return left, right
+
+        notes: list[str] = []
+
+        ppda = values("ppda")
+        if ppda and ppda[0] != ppda[1]:
+            team = home if ppda[0] < ppda[1] else away
+            value, other = ppda if team == home else (ppda[1], ppda[0])
+            notes.append(f"{team} marcou com mais intensidade: PPDA de {fmt(value)} contra {fmt(other)} do adversário.")
+
+        counterpress = values("counterpressures")
+        if counterpress and abs(counterpress[0] - counterpress[1]) >= 3:
+            team = home if counterpress[0] > counterpress[1] else away
+            value, other = counterpress if team == home else (counterpress[1], counterpress[0])
+            notes.append(f"{team} liderou o counterpress: {fmt(value)} a {fmt(other)}.")
+
+        turnovers = values("high_turnovers")
+        if turnovers and abs(turnovers[0] - turnovers[1]) >= 2:
+            team = home if turnovers[0] > turnovers[1] else away
+            value, other = turnovers if team == home else (turnovers[1], turnovers[0])
+            notes.append(f"{team} recuperou mais bolas no campo ofensivo: {fmt(value)} a {fmt(other)}.")
+
+        return notes[:3]
 
     def _generic_team_detail(self, year: int, team_id: str) -> dict[str, Any] | None:
         """team_detail counterpart to `_generic_match_detail` — see its docstring.

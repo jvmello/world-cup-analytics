@@ -282,6 +282,8 @@ tbody tr:last-child td { border-bottom: 0; }
 .bar-fill { display: block; width: var(--bar-size); height: 100%; background: var(--accent); transform-origin: center; transition: transform .16s ease, filter .16s ease; }
 .bar-row:hover .bar-fill, .bar-row:focus-visible .bar-fill { transform: scaleY(1.35); filter: brightness(1.15); }
 .bar-value { text-align: right; font-variant-numeric: tabular-nums; }
+.impact-row-main { display: grid; gap: 2px; min-width: 0; }
+.impact-row-meta { font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pie-chart-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; }
 .pie-chart-svg { flex: 0 0 auto; width: min(180px, 100%); }
 .pie-chart-svg svg { display: block; width: 100%; height: auto; }

@@ -437,3 +437,80 @@ def test_apply_nickname_to_frame_is_a_no_op_without_a_stats_column() -> None:
     result = DataService._apply_nickname_to_frame(frame)
     assert "full_name" not in result.columns
     assert result.loc[0, "player_name"] == "Jonathan David"
+
+
+class FakeGoldSubstrate:
+    """Minimal `substrate_rows`-only double for editions with a Postgres
+    substrate but no `api_payloads` (every StatsBomb edition) — no
+    `has_payloads`, so `_gold_cutover_active` naturally stays False for any
+    year != 2026 (see its docstring), routing `match_detail` through
+    `_generic_match_detail` instead of the gold-payload fast path."""
+
+    def __init__(self, tables: dict[str, list[dict]]) -> None:
+        self.tables = tables
+
+    def substrate_rows(self, year: int, table: str) -> list[dict]:
+        return self.tables.get(table, [])
+
+
+def test_generic_match_detail_wires_stats_comparison_and_match_story(tmp_path: Path) -> None:
+    # StatsBomb editions never build match_story/stats_comparison/comparison_bars
+    # themselves — _generic_match_detail reuses TheStatsAPI's own (already
+    # stateless) _match_story/_comparison_bars over a StatsBomb-sourced
+    # stats_comparison list, so "História do jogo"/"Visão geral da partida"
+    # aren't empty for these editions anymore.
+    substrate = FakeGoldSubstrate({
+        "matches": [
+            {
+                "match_id": "m1", "home_team_name": "Argentina", "away_team_name": "Australia",
+                "home_score": 1, "away_score": 0, "home_xg": 1.8, "away_xg": 0.3,
+                "home_shots": 10, "away_shots": 4, "stage": "Round of 16", "group_name": None,
+            },
+        ],
+        "match_players": [
+            {
+                "match_id": "m1", "player_id": "p1", "team_id": "1", "team_name": "Argentina",
+                "player_name": "Lionel Messi", "position": "Right Center Forward",
+                "minutes_played": 90, "goals": 1, "assists": 0, "xg": 0.6, "shots": 3,
+                "passes": 30, "accurate_passes": 25, "tackles": 1, "interceptions": 0,
+                "recoveries": 3, "impact_score": 62.0,
+                "stats": {"impact_category": "Decisivo", "impact_reasons": ["1 gol"]},
+            },
+            {
+                "match_id": "m1", "player_id": "p2", "team_id": "2", "team_name": "Australia",
+                "player_name": "Mathew Ryan", "position": "Goalkeeper",
+                "minutes_played": 90, "goals": 0, "assists": 0, "xg": 0.0, "shots": 0,
+                "passes": 20, "accurate_passes": 15, "tackles": 3, "interceptions": 2,
+                "recoveries": 5, "impact_score": 18.0,
+                "stats": {"impact_category": "Destaque defensivo", "impact_reasons": ["1 gol sofrido"]},
+            },
+        ],
+        "match_shots": [
+            {
+                "match_id": "m1", "shot_id": "s1", "team_id": "1", "team_name": "Argentina",
+                "player_id": "p1", "player_name": "Lionel Messi", "minute": 34, "xg": 0.6,
+                "is_goal": True, "is_on_target": True, "is_penalty": False,
+            },
+            {
+                "match_id": "m1", "shot_id": "s2", "team_id": "2", "team_name": "Australia",
+                "player_id": "p3", "player_name": "Craig Goodwin", "minute": 60, "xg": 0.1,
+                "is_goal": False, "is_on_target": False, "is_penalty": False,
+            },
+        ],
+    })
+    service = DataService(tmp_path, admin_db_path=tmp_path / "admin.db", gold_payload_repository=substrate)
+
+    payload = service.match_detail(2022, "m1")
+
+    assert payload["available"] is True
+    assert payload["stats_comparison"], "stats_comparison must not be empty"
+    assert payload["comparison_bars"], "comparison_bars must not be empty"
+    assert payload["match_story"], "match_story must not be empty"
+    by_metric = {row["metric"]: row for row in payload["stats_comparison"]}
+    assert by_metric["expected_goals"]["Argentina"] == 1.8
+    assert by_metric["passes"]["Argentina"] == 30
+    assert by_metric["tackles"]["Australia"] == 3
+
+    players_by_id = {player["player_id"]: player for player in payload["players"]}
+    assert players_by_id["p1"]["impact_score"] == 62.0
+    assert any("Messi" in line for line in payload["match_story"])

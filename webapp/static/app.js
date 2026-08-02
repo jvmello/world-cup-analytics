@@ -412,6 +412,8 @@
     shots_outside_box: "Chutes fora da área",
     goals_per_game: "Gols por jogo", xg_per_game: "xG por jogo",
     shots_per_game: "Finalizações por jogo", yellow_cards_per_game: "Cartões por jogo",
+    high_turnovers: "Recuperações no campo ofensivo", passes_under_pressure: "Passes sob pressão",
+    ppda: "PPDA (intensidade de marcação)", counterpressures: "Counterpress",
   };
   const metricName = key => metricNames[key] || label(key);
   const METRIC_FORMULAS = {
@@ -437,6 +439,7 @@
     recoveries_per_game: "Recuperações por jogo = recuperações / jogos",
     tackles_per_game: "Desarmes por jogo = desarmes / jogos",
     goals_against_per_game: "Gols sofridos por jogo = gols sofridos / jogos",
+    ppda: "PPDA = passes completos permitidos ao adversário no próprio terço defensivo / ações defensivas no campo de ataque",
   };
   const RANKING_SCOPE_BY_METRIC = {
     goals_per_match: "por jogo", goals_per_game: "por jogo", goals_per_90: "por 90",
@@ -1372,6 +1375,54 @@
           `${displayTeamName(team)} · ${formatValue(total)} xG`,
         ]);
       })),
+    ]);
+  }
+
+  function momentumChart(momentum, match, kits = null) {
+    const buckets = momentum?.buckets || [];
+    if (!buckets.length) return emptyState("Momentum indisponível", "Dados insuficientes para calcular o momentum da partida.");
+    const width = 760, height = 260, pad = 48;
+    const maxValue = Math.max(...buckets.map(bucket => Math.max(number(bucket.home?.xg) || 0, number(bucket.away?.xg) || 0)), 0.1);
+    const barWidth = (width - pad * 2) / buckets.length;
+    const midY = height / 2;
+    const homeColor = kitColor(kits, match?.home_team, 0);
+    const awayColor = kitColor(kits, match?.away_team, 1);
+    const svg = svgNode("svg", {
+      viewBox: `0 0 ${width} ${height}`,
+      role: "img",
+      "aria-label": "Momentum da partida por xG em janelas de 5 minutos",
+    });
+    svg.append(svgNode("title", {}, "xG acumulado por janela de 5 minutos, por equipe."));
+    svg.append(svgNode("line", { x1: pad, y1: midY, x2: width - pad, y2: midY, class: "chart-gridline" }));
+    buckets.forEach((bucket, index) => {
+      const x = pad + index * barWidth;
+      const homeValue = number(bucket.home?.xg) || 0;
+      const awayValue = number(bucket.away?.xg) || 0;
+      const homeHeight = homeValue / maxValue * (midY - 10);
+      const awayHeight = awayValue / maxValue * (midY - 10);
+      const tooltip = `${bucket.start}'–${bucket.end}' · ${displayTeamName(match?.home_team)}: ${formatValue(homeValue)} xG (${bucket.home?.shots || 0} finalizações) · ${displayTeamName(match?.away_team)}: ${formatValue(awayValue)} xG (${bucket.away?.shots || 0} finalizações)`;
+      const homeBar = svgNode("rect", {
+        x: x + 1, y: midY - homeHeight, width: Math.max(1, barWidth - 2), height: homeHeight,
+        style: `fill:${homeColor}`, tabindex: "0", "aria-label": tooltip,
+      });
+      const awayBar = svgNode("rect", {
+        x: x + 1, y: midY, width: Math.max(1, barWidth - 2), height: awayHeight,
+        style: `fill:${awayColor}`, tabindex: "0", "aria-label": tooltip,
+      });
+      svg.append(attachChartTooltip(homeBar, tooltip));
+      svg.append(attachChartTooltip(awayBar, tooltip));
+    });
+    for (let tick = 0; tick <= 4; tick += 1) {
+      const x = pad + (width - pad * 2) * tick / 4;
+      const minute = Math.round(buckets.length * (momentum.bucket_minutes || 5) * tick / 4);
+      svg.append(svgNode("text", { x, y: height - 8, class: "chart-axis", "text-anchor": "middle" }, `${minute}'`));
+    }
+    return node("div", { class: "svg-chart" }, [
+      svg,
+      node("div", { class: "comparison-team-legend", style: matchPalette(match?.home_team, match?.away_team, kits) }, [
+        node("span", {}, [node("i", { class: "legend-dot is-home" }), teamLabel(match?.home_team)]),
+        node("span", {}, [node("i", { class: "legend-dot is-away" }), teamLabel(match?.away_team)]),
+      ]),
     ]);
   }
 
@@ -4166,6 +4217,7 @@
     const links = [
       ["Resumo", "#match-summary"],
       ["Visão geral", "#match-overview"],
+      ["Momentum", "#match-momentum"],
       ["Finalizações & xG", "#match-finalizations"],
       ["Jogadores", "#match-players"],
       ["Momentos", "#match-moments"],
@@ -4204,7 +4256,35 @@
     );
   }
 
-  const LOWER_IS_BETTER_METRICS = ["fouls", "yellow_cards", "yellow_cards_per_game", "red_cards", "big_chances_missed", "offsides", "dispossessed"];
+  function impactPanel(players = []) {
+    const ranked = (players || [])
+      .filter(player => player.player_id && metricAvailable(player.impact_score) && number(player.minutes_played) > 0)
+      .sort((a, b) => number(b.impact_score) - number(a.impact_score))
+      .slice(0, 6);
+    if (!ranked.length) return node("p", { text: "O impacto por jogador aparecerá quando houver estatísticas suficientes." });
+    const max = Math.max(...ranked.map(player => number(player.impact_score) || 0), 1);
+    return node("ol", { class: "bar-chart", "data-ranking-scope": "Partida", "aria-label": "Top impactos da partida" }, ranked.map((player, index) => {
+      const value = number(player.impact_score) || 0;
+      const meta = [displayTeamName(player.team_name), player.impact_category, (player.impact_reasons || []).slice(0, 2).join(" · ")]
+        .filter(Boolean).join(" · ");
+      const tooltip = `${player.player_name} · ${formatValue(value)}/100${meta ? ` · ${meta}` : ""}`;
+      const row = node("li", { class: "bar-row", tabIndex: 0, "aria-label": tooltip }, [
+        node("span", { class: "bar-rank", text: index + 1 }),
+        node("div", { class: "impact-row-main" }, [
+          node("span", { class: "bar-name", text: player.player_name }),
+          meta ? node("span", { class: "impact-row-meta", text: meta }) : null,
+        ].filter(Boolean)),
+        node("span", { class: "bar-track", "aria-hidden": "true" }, node("span", {
+          class: "bar-fill",
+          style: `--bar-size:${Math.max(2, value / max * 100)}%`,
+        })),
+        node("strong", { class: "bar-value", text: `${formatValue(value)}/100` }),
+      ]);
+      return attachChartTooltip(row, tooltip);
+    }));
+  }
+
+  const LOWER_IS_BETTER_METRICS = ["fouls", "yellow_cards", "yellow_cards_per_game", "red_cards", "big_chances_missed", "offsides", "dispossessed", "ppda"];
 
   function comparisonBars(rows, className = "", kits = null) {
     if (!rows?.length) return emptyState("Visão geral indisponível", "As métricas comparativas ainda não estão disponíveis para esta partida.");
@@ -4306,6 +4386,7 @@
       ["Ataque", ["expected_goals", "total_shots", "shots_on_target"]],
       ["Posse & passe", ["ball_possession", "passes", "accurate_passes"]],
       ["Defesa", ["ball_recoveries", "tackles", "interceptions"]],
+      ["Pressão", ["high_turnovers", "passes_under_pressure", "ppda", "counterpressures"]],
       ["Disciplina", ["fouls", "yellow_cards", "red_cards"]],
     ].map(([title, metrics]) => [title, metrics.map(metric => byMetric.get(metric)).filter(Boolean)])
       .filter(([, metrics]) => metrics.length);
@@ -4321,7 +4402,7 @@
       node("div", { class: "comparison-team-legend", style: matchPalette(match?.home_team, match?.away_team, kits) }, [
         node("span", {}, [node("i", { class: "legend-dot is-home" }), teamLabel(match?.home_team)]),
         node("span", {}, [node("i", { class: "legend-dot is-away" }), teamLabel(match?.away_team)]),
-        node("small", { text: "Em faltas e cartões, menor é melhor." }),
+        node("small", { text: "Em faltas, cartões e PPDA, menor é melhor." }),
       ]),
       primary,
       rows.length > 10 ? node("details", { class: "overview-disclosure" }, [
@@ -5162,13 +5243,13 @@
     const rows = players.filter(player => player.player_id && number(player.minutes_played) > 0);
     if (!rows.length) return emptyState("Jogadores indisponíveis", "As estatísticas individuais ainda não estão disponíveis para esta partida.");
     let selected = rows[0];
-    let sort = { key: "profile_score", direction: "desc" };
+    let sort = { key: "impact_score", direction: "desc" };
     const detail = node("article", { class: "player-detail-card" });
     const tbody = node("tbody");
     const thead = node("thead");
     // Fewer columns by default; the toggle reveals the whole set.
     let showAllColumns = false;
-    const CORE_COLUMNS = new Set(["player_name", "team_name", "position", "minutes_played", "profile_score", "goals", "xg"]);
+    const CORE_COLUMNS = new Set(["player_name", "team_name", "position", "minutes_played", "impact_score", "goals", "xg"]);
     const allColumns = [
       { key: "player_name", label: "Jogador", value: player => player.player_name, render: player => player.player_id
         ? profileLink("player", player.player_id, { className: "player-name-button", labelText: player.player_name })
@@ -5176,6 +5257,7 @@
       { key: "team_name", label: "Time", value: player => displayTeamName(player.team_name), render: player => teamLabel(player.team_name) },
       { key: "position", label: "Pos.", value: player => resolvedPlayerPosition(player, true) },
       { key: "minutes_played", label: "Min.", value: player => number(player.minutes_played) },
+      { key: "impact_score", label: "Impacto", value: player => number(player.impact_score) },
       { key: "profile_score", label: "Destaque", value: player => number(player.profile_score) },
       { key: "goals", label: "Gols", value: player => number(player.goals) },
       { key: "xg", label: "xG", value: player => number(player.xg) },
@@ -5430,7 +5512,9 @@
       ? [`${penaltyVerdict(match)}, após ${formatValue(match.home_score)}–${formatValue(match.away_score)} no tempo normal e prorrogação.`, ...(data.match_story || [])]
       : data.match_story || [];
     fragment.append(section("História do jogo", null, matchStoryPanel(storyLines), "", "match-summary"));
+    fragment.append(section("Top impactos da partida", null, impactPanel(data.players || []), "", "match-impact"));
     fragment.append(section("Visão geral da partida", null, matchOverview(data, match), "wide-chart match-overview", "match-overview"));
+    if (data.momentum) fragment.append(section("Momentum da partida", null, momentumChart(data.momentum, match, matchKits(match)), "wide-chart", "match-momentum"));
     fragment.append(section("Finalizações & xG", null, finalizationsPanel(data, match), "wide-chart finalizations-section", "match-finalizations"));
     fragment.append(section("Jogadores da partida", null, playerExplorer(data.players || []), "wide-chart", "match-players"));
     fragment.append(section("Momentos do jogo", null, matchMoments(data.events || [], match), "", "match-moments"));

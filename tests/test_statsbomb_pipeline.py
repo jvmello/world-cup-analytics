@@ -238,6 +238,26 @@ def test_build_gold_substrate_shapes(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert player_row["assists"] == 1
 
 
+def test_match_player_impact_score_stays_unset_for_statsbomb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # rating/impact (and discrete events/lineups) are a deliberate 2026/
+    # TheStatsAPI-exclusive concept, not a StatsBomb data gap — revisited
+    # only if 2026 itself switches to a StatsBomb source later (see the
+    # module docstring). Regression guard: a prior iteration of this pipeline
+    # briefly computed a rating-free impact_score for StatsBomb too; this
+    # pins the reverted, current behavior.
+    monkeypatch.setattr(serving, "SILVER_BASE_PATH", tmp_path)
+    _sample_silver(tmp_path)
+
+    build = serving.build_gold_substrate(2023)
+
+    player_row = build.match_players[0]
+    assert player_row["impact_score"] is None
+    assert "impact_category" not in player_row["stats"]
+    assert build.players_agg[0]["impact_score"] is None
+
+
 def test_group_name_survives_nan_raw_group_without_becoming_literal_nan() -> None:
     # pd.NA/float('nan') is truthy in Python — `x or y` silently keeps the NaN
     # instead of falling through to the fallback, which used to serialize as

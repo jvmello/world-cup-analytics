@@ -2,9 +2,11 @@
 
 Mirrors `thestatsapi.serving`'s shape (`GoldServingBuild` with the same
 `TABLE_COLUMNS`), but maps StatsBomb's event-level data instead of
-TheStatsAPI's already-curated analytics. `rating`/`impact_score`/`xa` have no
-StatsBomb equivalent and stay NULL (same as 2026, where they were cut
-entirely — see the rating/impact_score-cut plan). `resolved_position`,
+TheStatsAPI's already-curated analytics. `rating`/`impact_score`/`xa` stay
+NULL here on purpose — not a data gap, a product decision: rating/impact
+(and discrete events/lineups) are kept exclusive to 2026/TheStatsAPI for
+now, revisited only if 2026 itself switches to a StatsBomb source later.
+`resolved_position`,
 `benchmark_position` (both scopes) and `radar`/`radar_dimensions`
 (`players_agg` only, mirroring where TheStatsAPI actually materializes them
 too — its own per-match `benchmark_position`/radar stay unset, only the
@@ -251,6 +253,75 @@ def _player_key(match_id: Any, player_id: Any) -> tuple[str, str] | None:
     return (str(int(match_id)), str(int(player_id)))
 
 
+def _team_key(match_id: Any, team_id: Any) -> tuple[str, str] | None:
+    # Same dtype-drift reasoning as `_player_key`: `team_id` reads back as
+    # float64 from events (tactical/no-team rows promote the column) but is
+    # always present as int64 on `matches`' home_team_id/away_team_id — keys
+    # built here must normalize the same way so the two sides ever match.
+    if pd.isna(team_id) or pd.isna(match_id):
+        return None
+    return (str(int(match_id)), str(int(team_id)))
+
+
+def _grouped_team_event_counts(events: pd.DataFrame, mask: "pd.Series[bool]") -> dict[tuple[str, str], int]:
+    """Counts of events[mask], one count per (match_id, team_id) — the
+    team-level counterpart to `_grouped_event_counts`, used for match-level
+    pressing metrics (high turnovers, passes under pressure, PPDA) that
+    belong on `gold.matches`' home_*/away_* columns, not on a per-player row."""
+    if events.empty:
+        return {}
+    subset = events[mask]
+    if subset.empty:
+        return {}
+    counts: dict[tuple[str, str], int] = {}
+    for _, row in subset.iterrows():
+        key = _team_key(row.get("match_id"), row.get("team_id"))
+        if key is None:
+            continue
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _team_pressing_aggregates(events: pd.DataFrame) -> dict[str, dict[tuple[str, str], int]]:
+    """Per-(match_id, team_id) counts feeding `gold.matches`' home_*/away_*
+    pressing columns. StatsBomb's `location` x is recorded from the acting
+    team's own attacking direction (x=120 is always the goal that team is
+    attacking, for both halves) — so these fixed thresholds apply uniformly
+    to whichever team performed the event, home or away, no period-based
+    flip needed (that's only for combined visual pitch rendering, a frontend
+    concern).
+
+    - `high_turnovers`: defensive-type event (`Interception`, `Duel`,
+      `Block`, `Ball Recovery`) with `x &gt;= 80` — same threshold and event
+      set as the reference implementation this mirrors.
+    - `passes_under_pressure_total`/`_completed`: `Pass` events with
+      `under_pressure` truthy; completed = `pass_outcome` null.
+    - `defensive_actions_zone48`: defensive-type event (adds `Pressure` to
+      the set above) with `x &gt;= 48` — PPDA's presser-side denominator.
+    - `completed_passes_zone72`: completed `Pass` with `x &lt;= 72` — PPDA's
+      numerator is the *opponent's* count of this, cross-referenced by
+      caller (a team's pressing intensity is measured by how few passes it
+      lets the opponent complete in its own defensive two-thirds).
+    """
+    if events.empty or "event_type" not in events.columns:
+        return {}
+    event_type = events["event_type"].astype(str)
+    x = pd.to_numeric(events.get("x"), errors="coerce")
+    high_turnover_types = event_type.isin({"Interception", "Duel", "Block", "Ball Recovery"})
+    defensive_zone48_types = event_type.isin({"Interception", "Duel", "Block", "Ball Recovery", "Pressure"})
+    is_pass = event_type.eq("Pass")
+    under_pressure = events.get("under_pressure", pd.Series(False, index=events.index)).fillna(False).astype(bool)
+    pass_completed = events.get("pass_outcome").isna() if "pass_outcome" in events.columns else pd.Series(True, index=events.index)
+
+    return {
+        "high_turnovers": _grouped_team_event_counts(events, high_turnover_types & x.ge(80)),
+        "passes_under_pressure_total": _grouped_team_event_counts(events, is_pass & under_pressure),
+        "passes_under_pressure_completed": _grouped_team_event_counts(events, is_pass & under_pressure & pass_completed),
+        "defensive_actions_zone48": _grouped_team_event_counts(events, defensive_zone48_types & x.ge(48)),
+        "completed_passes_zone72": _grouped_team_event_counts(events, is_pass & pass_completed & x.le(72)),
+    }
+
+
 def _grouped_event_counts(events: pd.DataFrame, mask: "pd.Series[bool]") -> dict[tuple[str, str], int]:
     """Counts of events[mask], one count per (match_id, player_id) — same key
     shape as goals_by_key/shots_by_key/assists_by_key below, so every per-90
@@ -348,6 +419,7 @@ def _event_per90_aggregates(events: pd.DataFrame) -> dict[str, dict[tuple[str, s
 def build_match_rows(
     edition_year: int,
     matches: pd.DataFrame,
+    events: pd.DataFrame,
     shots: pd.DataFrame,
 ) -> list[dict[str, Any]]:
     if matches.empty:
@@ -371,6 +443,14 @@ def build_match_rows(
         row = selected.iloc[0]
         return number(row.get("xg")), number(row.get("shots"))
 
+    pressing = _team_pressing_aggregates(events)
+
+    def _pressing_count(metric: str, match_id: Any, team_id: Any) -> int:
+        key = _team_key(match_id, team_id)
+        if key is None:
+            return 0
+        return pressing.get(metric, {}).get(key, 0)
+
     rows = []
     for _, match in matches.iterrows():
         match_id = match.get("match_id")
@@ -384,6 +464,19 @@ def build_match_rows(
 
         home_xg, home_shots = _team_shot_stats(match_id, match.get("home_team_id"))
         away_xg, away_shots = _team_shot_stats(match_id, match.get("away_team_id"))
+
+        home_team_id_raw = match.get("home_team_id")
+        away_team_id_raw = match.get("away_team_id")
+        home_defensive_zone48 = _pressing_count("defensive_actions_zone48", match_id, home_team_id_raw)
+        away_defensive_zone48 = _pressing_count("defensive_actions_zone48", match_id, away_team_id_raw)
+        home_completed_zone72 = _pressing_count("completed_passes_zone72", match_id, home_team_id_raw)
+        away_completed_zone72 = _pressing_count("completed_passes_zone72", match_id, away_team_id_raw)
+        # PPDA (passes allowed per defensive action): a team's own pressing
+        # intensity is measured by how few passes it *lets the opponent*
+        # complete in its own defensive two-thirds — so home's PPDA divides
+        # away's completed-zone72 passes by home's own defensive actions.
+        home_ppda = round(away_completed_zone72 / home_defensive_zone48, 2) if home_defensive_zone48 else None
+        away_ppda = round(home_completed_zone72 / away_defensive_zone48, 2) if away_defensive_zone48 else None
 
         group_name = _group_name(
             edition_year, match.get("home_team"), match.get("home_team_group")
@@ -424,6 +517,18 @@ def build_match_rows(
                 "away_xg": away_xg,
                 "home_shots": home_shots,
                 "away_shots": away_shots,
+                "home_high_turnovers": _pressing_count("high_turnovers", match_id, home_team_id_raw),
+                "away_high_turnovers": _pressing_count("high_turnovers", match_id, away_team_id_raw),
+                "home_passes_under_pressure": _pressing_count("passes_under_pressure_total", match_id, home_team_id_raw),
+                "away_passes_under_pressure": _pressing_count("passes_under_pressure_total", match_id, away_team_id_raw),
+                "home_passes_under_pressure_completed": _pressing_count(
+                    "passes_under_pressure_completed", match_id, home_team_id_raw
+                ),
+                "away_passes_under_pressure_completed": _pressing_count(
+                    "passes_under_pressure_completed", match_id, away_team_id_raw
+                ),
+                "home_ppda": home_ppda,
+                "away_ppda": away_ppda,
                 "detail": {
                     "home_kit": (kits or {}).get(match.get("home_team")),
                     "away_kit": (kits or {}).get(match.get("away_team")),
@@ -837,7 +942,7 @@ def build_gold_substrate(edition_year: int) -> GoldServingBuild:
     events = _read_silver(edition_year, "events")
     shots = _read_silver(edition_year, "shots")
 
-    match_rows = build_match_rows(edition_year, matches, shots)
+    match_rows = build_match_rows(edition_year, matches, events, shots)
     match_player_rows = build_match_player_rows(edition_year, matches, lineups, events, shots)
     match_shot_rows = build_match_shot_rows(edition_year, shots)
     teams_agg_rows = build_teams_agg_rows(edition_year, match_rows)

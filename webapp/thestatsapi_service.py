@@ -17,7 +17,9 @@ from .jersey_overrides import JERSEY_NUMBER_OVERRIDES
 from .kit_colors import kits_for
 from .player_analytics import (
     build_reference_distribution,
+    calculate_match_impact,
     calculate_player_radar,
+    impact_display_score,
     macroposition_for,
 )
 from .curation_repository import CurationRepository
@@ -1995,6 +1997,7 @@ class TheStatsApiBronzeService:
                 reference_distribution,
                 macroposition,
             )
+            impact = calculate_match_impact({**row, "macroposition": macroposition}, match or {})
             team_name = row.get("team_name")
             opponent_name = away_team if team_name == home_team else home_team if team_name == away_team else None
             enriched.append(
@@ -2004,10 +2007,13 @@ class TheStatsApiBronzeService:
                     "profile_score": analytics.get("profile_score"),
                     "radar": analytics.get("radar", []),
                     "radar_dimensions": analytics.get("dimensions", {}),
+                    "impact_score": impact_display_score(impact.get("score")),
+                    "impact_category": impact.get("category"),
+                    "impact_reasons": impact.get("reasons", []),
                     "opponent_name": opponent_name,
                 }
             )
-        return sorted(enriched, key=lambda item: item.get("profile_score") or 0, reverse=True)
+        return sorted(enriched, key=lambda item: item.get("impact_score") or 0, reverse=True)
 
     PROGNOSIS_METRICS = (
         ("goals_per_game", "Gols por jogo"),
