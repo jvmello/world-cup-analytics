@@ -1336,58 +1336,21 @@
     ]);
   }
 
-  function pressureHeatmap(actionEvents, match, kits = null) {
-    const pressures = (actionEvents || []).filter(event =>
-      event.event_type === "Pressure" && number(event.x) !== null && number(event.y) !== null
-    );
-    if (!pressures.length) return emptyState("Mapa de pressão indisponível", "Não há eventos de pressão com coordenadas para esta partida.");
-    const cols = 12, rows = 8, cellWidth = 120 / cols, cellHeight = 80 / rows;
-    // Two separate per-team pitches, not mirrored — StatsBomb already
-    // records each event from the acting team's own attacking direction, so
-    // "high x" already means "pressing high up the pitch" for *both* teams
-    // on their own grid. Mirroring only matters when overlaying both teams
-    // on one shared pitch (shotMap/passMap), which this isn't.
-    function buildGrid(teamName) {
-      const grid = Array.from({ length: rows }, () => Array(cols).fill(0));
-      pressures.filter(event => event.team_name === teamName).forEach(event => {
-        const col = Math.min(cols - 1, Math.max(0, Math.floor(number(event.x) / cellWidth)));
-        const row = Math.min(rows - 1, Math.max(0, Math.floor(number(event.y) / cellHeight)));
-        grid[row][col] += 1;
-      });
-      return grid;
-    }
-    function renderTeamGrid(teamName, teamIndex) {
-      const grid = buildGrid(teamName);
-      const total = grid.flat().reduce((sum, count) => sum + count, 0);
-      const max = Math.max(...grid.flat(), 1);
-      const color = kitColor(kits, teamName, teamIndex);
-      const svg = pitchBaseSvg({
-        ariaLabel: `Mapa de pressão de ${displayTeamName(teamName)}`,
-        title: `Densidade de pressões de ${displayTeamName(teamName)} por região do campo.`,
-      });
-      grid.forEach((rowValues, rowIndex) => {
-        rowValues.forEach((count, colIndex) => {
-          if (!count) return;
-          const opacity = Math.max(.1, count / max);
-          const tooltip = `${displayTeamName(teamName)} · ${count} pressõe${count === 1 ? "" : "s"} nesta região`;
-          const rect = svgNode("rect", {
-            x: colIndex * cellWidth, y: rowIndex * cellHeight, width: cellWidth, height: cellHeight,
-            class: "pressure-cell", style: `fill:${color};opacity:${opacity.toFixed(2)}`,
-            tabindex: "0", "aria-label": tooltip,
-          });
-          svg.append(attachChartTooltip(rect, tooltip));
-        });
-      });
-      return node("div", { class: "pitch-wrap team-split-panel" }, [
-        node("p", { class: "team-split-label", text: `${displayTeamName(teamName)} · ${total} pressões` }),
-        svg,
-      ]);
-    }
-    const home = match?.home_team, away = match?.away_team;
-    return node("div", { class: "team-split-grid" }, [
-      home ? renderTeamGrid(home, 0) : null,
-      away ? renderTeamGrid(away, 1) : null,
-    ].filter(Boolean));
+  // Real server-rendered image (matplotlib/mplsoccer/seaborn KDE, see
+  // webapp/pressure_map.py) — replaces the earlier native-SVG opacity-grid
+  // heatmap (explicit user decision, StatsBomb parity redesign phase E5:
+  // visual parity with the reference Aula_Cbf dashboard over a pure-SVG
+  // frontend). Generated on request, not cached client-side beyond the
+  // browser's own HTTP cache (`Cache-Control` set server-side).
+  function pressureMapImage(year, matchId, hasPressures) {
+    if (!hasPressures) return emptyState("Mapa de pressão indisponível", "Não há eventos de pressão com coordenadas para esta partida.");
+    return node("div", { class: "pressure-map-image-wrap" }, [
+      node("img", {
+        src: `/api/editions/${year}/matches/${matchId}/pressure-map.png`,
+        alt: "Mapa de densidade de pressões por seleção, gerado a partir dos eventos da partida.",
+        loading: "lazy",
+      }),
+    ]);
   }
 
   function passNetwork(actionEvents, match, kits = null) {
@@ -4542,10 +4505,12 @@
       ["Visão geral", "#match-overview"],
       ["Momentum", "#match-momentum"],
       ["Finalizações & xG", "#match-finalizations"],
+      ["Mapa interativo", "#match-unified-map"],
+      ["Radares dos jogadores", "#match-player-radars"],
       ["Pênaltis", "#match-penalties"],
-      ["Mapa de passes", "#match-pass-map"],
       ["Rede de passes", "#match-pass-network"],
       ["Mapa de pressão", "#match-pressure-map"],
+      ["Dicionário", "#match-dictionary-charts"],
       ["Jogadores", "#match-players"],
       ["Momentos", "#match-moments"],
       ["Escalações", "#match-lineups"],
@@ -4581,6 +4546,144 @@
       ].filter(Boolean)
       : node("p", { text: "A história da partida aparecerá quando houver estatísticas suficientes." })
     );
+  }
+
+  // StatsBomb counterpart to `impactPanel` (which ranks by `impact_score`,
+  // permanently null for StatsBomb by design — see src/statsbomb/serving.py's
+  // module docstring). Ranks by the per-match radar's `profile_score`
+  // instead (`DataService._generic_top_impacts`, phase E2/E4) — a different
+  // reading (weighted, position-specific dimension score), not a like-for-
+  // like replacement of impact_score.
+  function topImpactsPanel(topImpacts = []) {
+    if (!topImpacts.length) return emptyState("Os destaques da partida aparecerão quando houver estatísticas suficientes.");
+    return node("div", { class: "chart-grid" }, topImpacts.map(player => node("article", { class: "chart-card" }, [
+      node("div", { class: "chart-card-head" }, [
+        node("p", { class: "eyebrow", text: displayTeamName(player.team_name) }),
+        node("h3", { text: player.player_name }),
+        node("span", { class: "pill", text: player.position || "Posição não informada" }),
+      ]),
+      node("strong", { class: "player-detail-score", text: `${formatValue(player.profile_score)}/100` }),
+      node("p", { class: "player-summary", text: player.reason }),
+    ].filter(Boolean))));
+  }
+
+  // Grid of per-match radars (StatsBomb parity redesign, phase E4) — reuses
+  // the same `radarChart` the player detail card already draws, one per
+  // top player instead of a single selected one.
+  function playerRadarGrid(players = [], limit = 6) {
+    const ranked = [...(players || [])]
+      .filter(player => (player.radar || []).length && (number(player.minutes_played) || 0) >= 45)
+      .sort((a, b) => (number(b.profile_score) || 0) - (number(a.profile_score) || 0))
+      .slice(0, limit);
+    if (!ranked.length) return emptyState("Os radares por jogador aparecerão quando houver estatísticas suficientes.");
+    return node("div", { class: "chart-grid" }, ranked.map(player => node("article", { class: "chart-card" }, [
+      node("div", { class: "chart-card-head" }, [
+        node("p", { class: "eyebrow", text: displayTeamName(player.team_name) }),
+        node("h3", { text: player.player_name }),
+      ]),
+      radarChart(player.radar || [], `${player.player_name} na partida`),
+    ])));
+  }
+
+  // Shared row renderer for the three "dictionary" charts below (StatsBomb
+  // parity redesign, phase E6) — same layout the reference Aula_Cbf
+  // dashboard's own `dualMetricChart`/`defensiveIntensityChart` use: a
+  // heading line per row (name + a plain-text summary of every series'
+  // value), then one horizontal bar per series, each independently scaled
+  // to its own maximum across the rows (not a shared scale) so a
+  // low-magnitude series (e.g. xA) isn't flattened by a high-magnitude one
+  // (e.g. pass counts) in the same chart.
+  function dictionaryBarChart(rows, series, ariaLabel) {
+    if (!rows.length) return emptyState("Sem dados para este gráfico.");
+    const maxima = Object.fromEntries(series.map(item => [item.key, Math.max(...rows.map(item.value), 0.01)]));
+    return node("div", { class: "dict-chart", role: "img", "aria-label": ariaLabel }, [
+      node("div", { class: "chart-legend" }, series.map(item => node("span", {}, [node("i", { class: "legend-dot", style: `--team-color:${item.color}` }), item.label]))),
+      ...rows.map(row => {
+        const values = series.map(item => item.value(row));
+        const summary = series.map((item, index) => `${item.label} ${formatValue(values[index])}${item.unit || ""}`).join(" · ");
+        return node("div", { class: "dict-chart-row" }, [
+          node("div", { class: "dict-chart-head" }, [
+            node("strong", { text: row.player_name || row.team_name }),
+            node("span", { text: summary }),
+          ]),
+          node("div", { class: "dict-chart-bars" }, series.map((item, index) => {
+            const value = values[index];
+            const width = Math.max(0, Math.min(100, value / maxima[item.key] * 100));
+            const tooltip = `${row.player_name || row.team_name} · ${item.label}: ${formatValue(value)}${item.unit || ""}`;
+            return attachChartTooltip(node("div", {
+              class: "dict-chart-bar", style: `width:${width}%; --bar-color:${item.color}`,
+              tabindex: "0", "aria-label": tooltip,
+            }), tooltip);
+          })),
+        ]);
+      }),
+    ]);
+  }
+
+  // "Construtores de jogo" ("Criação dos jogadores" in the reference Aula_Cbf
+  // dashboard) — top 6 by xA (min. 45'), tiebreak on progressive passes.
+  // Needs `xa` (phase E1's assisted-shot xG join) alongside the phase D
+  // progressive-pass count.
+  function playmakerChart(players = []) {
+    const ranked = players
+      .filter(player => (number(player.minutes_played) || 0) >= 45)
+      .sort((a, b) => (number(b.xa) - number(a.xa)) || (number(b.progressive_passes) - number(a.progressive_passes)))
+      .slice(0, 6);
+    return dictionaryBarChart(ranked, [
+      { key: "xa", label: "xA", color: "#f8d84d", value: player => number(player.xa) || 0 },
+      { key: "progressive_passes", label: "Passes progressivos", color: "#3bd7d0", value: player => number(player.progressive_passes) || 0 },
+    ], "Construtores de jogo");
+  }
+
+  // "Progressões dos jogadores" — top 8 by combined progressive passes +
+  // carries (Aula_Cbf's `total_progression`), three series including the
+  // combined forward-distance gained (phase D's `progressive_distance`).
+  function progressionChart(players = []) {
+    const totalProgression = player => (number(player.progressive_passes) || 0) + (number(player.progressive_carries) || 0);
+    const ranked = players
+      .filter(player => (number(player.minutes_played) || 0) >= 45)
+      .sort((a, b) => totalProgression(b) - totalProgression(a))
+      .slice(0, 8);
+    return dictionaryBarChart(ranked, [
+      { key: "progressive_passes", label: "Passes progressivos", color: "#3bd7d0", value: player => number(player.progressive_passes) || 0 },
+      { key: "progressive_carries", label: "Conduções progressivas", color: "#f52563", value: player => number(player.progressive_carries) || 0 },
+      { key: "progressive_distance", label: "Distância em progressão", color: "#f8d84d", unit: " un.", value: player => number(player.progressive_distance) || 0 },
+    ], "Progressões dos jogadores");
+  }
+
+  // "Intensidade defensiva" — team-level (not per-player), counterpress
+  // volume + PPDA (already period-agnostic whole-match values from
+  // `stats_comparison`, see `_generic_stats_comparison`'s "all" scope).
+  // The reference Aula_Cbf dashboard's own "Gráficos de dicionário" section:
+  // one 3-card grid holding the three charts above, each with the same
+  // heading/description pairing (StatsBomb parity redesign, phase E6).
+  function dictionaryChartsPanel(data, match) {
+    const players = data.players || [];
+    return node("div", { class: "chart-grid" }, [
+      ["Construtores de jogo", "xA e passes progressivos dos principais criadores da partida.", playmakerChart(players)],
+      ["Intensidade defensiva", "Counterpress e intensidade baseada no PPDA. Quanto menor o PPDA, maior a pressão.", defensiveIntensityChart(data.stats_comparison, match)],
+      ["Progressões dos jogadores", "Passes, conduções e distância percorrida em progressão durante a partida.", progressionChart(players)],
+    ].map(([title, description, chart]) => node("article", { class: "chart-card" }, [
+      node("div", { class: "chart-card-head" }, [node("h3", { text: title }), node("p", { text: description })]),
+      chart,
+    ])));
+  }
+
+  function defensiveIntensityChart(statsComparison, match) {
+    const home = match?.home_team, away = match?.away_team;
+    if (!home || !away) return emptyState("Sem dados para este gráfico.");
+    const byMetric = new Map((statsComparison || []).map(row => [row.metric, row]));
+    const counterpress = byMetric.get("counterpressures");
+    const ppda = byMetric.get("ppda");
+    const rows = [home, away].map(team => ({
+      team_name: displayTeamName(team),
+      counterpress: number(counterpress?.[team]) || 0,
+      ppda: number(ppda?.[team]),
+    }));
+    return dictionaryBarChart(rows, [
+      { key: "counterpress", label: "Counterpress", color: "#3bd7d0", unit: " ações", value: row => row.counterpress },
+      { key: "ppda", label: "PPDA (menor = mais pressão)", color: "#f8d84d", value: row => row.ppda ?? 0 },
+    ], "Intensidade defensiva");
   }
 
   function impactPanel(players = []) {
@@ -4704,10 +4807,35 @@
     return rows;
   }
 
-  function matchOverview(data, match) {
-    const kits = matchKits(match);
-    const rows = unifiedComparisonRows(data, match);
-    if (!rows.length) return emptyState("Visão geral ainda não disponível para esta partida.");
+  function periodComparisonRows(data, match, period) {
+    if (period === "all") return unifiedComparisonRows(data, match);
+    const home = match?.home_team || "Mandante";
+    const away = match?.away_team || "Visitante";
+    const source = data.stats_comparison_by_period?.[period] || [];
+    return source.map(row => {
+      if (!row?.metric) return null;
+      let homeValue = number(row[home]);
+      let awayValue = number(row[away]);
+      if (homeValue === null && awayValue === null) return null;
+      if (row.metric === "expected_goals") {
+        homeValue = Math.max(0, homeValue || 0);
+        awayValue = Math.max(0, awayValue || 0);
+      }
+      const maximum = Math.max(Math.abs(homeValue || 0), Math.abs(awayValue || 0), 1);
+      return {
+        metric: row.metric,
+        home_team: home,
+        away_team: away,
+        home_value: homeValue,
+        away_value: awayValue,
+        home_pct: Math.abs(homeValue || 0) / maximum * 100,
+        away_pct: Math.abs(awayValue || 0) / maximum * 100,
+      };
+    }).filter(Boolean);
+  }
+
+  function overviewGroupsNode(rows, kits) {
+    if (!rows.length) return emptyState("Sem estatísticas para este período.");
     const byMetric = new Map(rows.map(row => [row.metric, row]));
     const groups = [
       ["Ataque", ["expected_goals", "total_shots", "shots_on_target"]],
@@ -4725,12 +4853,7 @@
           ])
         ))
       : comparisonBars(rows.slice(0, 10), "", kits);
-    return node("div", { class: "match-overview-content" }, [
-      node("div", { class: "comparison-team-legend", style: matchPalette(match?.home_team, match?.away_team, kits) }, [
-        node("span", {}, [node("i", { class: "legend-dot is-home" }), teamLabel(match?.home_team)]),
-        node("span", {}, [node("i", { class: "legend-dot is-away" }), teamLabel(match?.away_team)]),
-        node("small", { text: "Em faltas, cartões e PPDA, menor é melhor." }),
-      ]),
+    return node("div", {}, [
       primary,
       rows.length > 10 ? node("details", { class: "overview-disclosure" }, [
         node("summary", {}, [
@@ -4739,6 +4862,54 @@
         ]),
         overviewCompleteTable(rows),
       ]) : null,
+    ]);
+  }
+
+  const OVERVIEW_PERIOD_LABELS = {
+    all: "Partida inteira", "1": "1º tempo", "2": "2º tempo",
+    "3": "1º tempo (prorr.)", "4": "2º tempo (prorr.)", "5": "Pênaltis",
+  };
+
+  function matchOverview(data, match) {
+    const kits = matchKits(match);
+    const rowsAll = unifiedComparisonRows(data, match);
+    if (!rowsAll.length) return emptyState("Visão geral ainda não disponível para esta partida.");
+    // `stats_comparison_by_period` only exists for the StatsBomb generic path
+    // (see DataService._generic_match_detail, phase E3) — 2026 keeps the
+    // single whole-match view it always had.
+    const periods = Object.keys(data.stats_comparison_by_period || {})
+      .filter(key => key === "all" || (data.stats_comparison_by_period[key] || []).length)
+      .sort((a, b) => (a === "all" ? -1 : b === "all" ? 1 : Number(a) - Number(b)));
+    const content = node("div", {});
+    let toggle = null;
+    if (periods.length > 1) {
+      let active = "all";
+      const tabs = attachTabListKeyNav(node("div", { class: "segmented-control overview-period-switch", role: "tablist", "aria-label": "Período da partida" }));
+      const draw = () => {
+        tabs.querySelectorAll("button").forEach(button => {
+          const selected = button.dataset.period === active;
+          button.classList.toggle("is-active", selected);
+          button.setAttribute("aria-selected", String(selected));
+        });
+        content.replaceChildren(overviewGroupsNode(periodComparisonRows(data, match, active), kits));
+      };
+      tabs.replaceChildren(...periods.map(period => node("button", {
+        type: "button", role: "tab", text: OVERVIEW_PERIOD_LABELS[period] || `Período ${period}`, "data-period": period,
+        onclick: () => { active = period; draw(); },
+      })));
+      draw();
+      toggle = tabs;
+    } else {
+      content.replaceChildren(overviewGroupsNode(rowsAll, kits));
+    }
+    return node("div", { class: "match-overview-content" }, [
+      node("div", { class: "comparison-team-legend", style: matchPalette(match?.home_team, match?.away_team, kits) }, [
+        node("span", {}, [node("i", { class: "legend-dot is-home" }), teamLabel(match?.home_team)]),
+        node("span", {}, [node("i", { class: "legend-dot is-away" }), teamLabel(match?.away_team)]),
+        node("small", { text: "Em faltas, cartões e PPDA, menor é melhor." }),
+      ]),
+      toggle,
+      content,
     ]);
   }
 
@@ -4902,10 +5073,10 @@
     ].filter(Boolean));
   }
 
-  function finalizationsPanel(data, match) {
+  function finalizationsPanel(data, match, { includeShotMap = true } = {}) {
     const context = xgContext(data, match);
     return node("div", { class: "finalizations-stack" }, [
-      node("article", { class: "finalizations-panel" }, [
+      includeShotMap ? node("article", { class: "finalizations-panel" }, [
         node("div", { class: "subsection-heading" }, [
           node("h3", { text: "Mapa de chutes" }),
           data.shot_map?.length ? node("span", { text: `${data.shot_map.length} chutes` }) : null,
@@ -4913,8 +5084,8 @@
         data.shot_map?.length
           ? interactiveShotMap(data.shot_map, matchKits(data.match))
           : emptyState("Mapa de chutes ainda não disponível para esta partida."),
-      ]),
-      penaltyMapPanel(data),
+      ]) : null,
+      includeShotMap ? penaltyMapPanel(data) : null,
       node("article", { class: "finalizations-panel" }, [
         node("div", { class: "subsection-heading" }, node("h3", { text: "Fluxo de xG" })),
         context ? node("p", { class: "xg-context", text: context }) : null,
@@ -4923,6 +5094,41 @@
           : emptyState("Fluxo de xG ainda não disponível para esta partida."),
       ]),
     ].filter(Boolean));
+  }
+
+  // Consolidates shotMap/passMap/penaltyGoalDiagram into one mode-switching
+  // component (StatsBomb parity redesign, phase E3) — only used on the
+  // StatsBomb generic match-detail path (gated by `data.action_events`
+  // being defined, see renderTheStatsApiMatch); 2026 keeps its existing
+  // `finalizationsPanel`-embedded shot map/penalty panel untouched.
+  function unifiedMatchMap(data, match, kits) {
+    const modes = [];
+    if ((data.shot_map || []).length) modes.push({ id: "shots", label: "Chutes" });
+    if ((data.action_events || []).some(event => event.event_type === "Pass" && event.progressive)) {
+      modes.push({ id: "passes", label: "Passes progressivos" });
+    }
+    if ((data.shot_map || []).some(shot => shot.is_penalty)) modes.push({ id: "penalties", label: "Pênaltis" });
+    if (!modes.length) return emptyState("Mapa indisponível", "Não há coordenadas suficientes para esta partida.");
+    let active = modes[0].id;
+    const content = node("div", {});
+    const tabs = attachTabListKeyNav(node("div", { class: "segmented-control unified-map-mode-switch", role: "tablist", "aria-label": "Tipo de mapa" }));
+    const draw = () => {
+      tabs.querySelectorAll("button").forEach(button => {
+        const selected = button.dataset.mode === active;
+        button.classList.toggle("is-active", selected);
+        button.setAttribute("aria-selected", String(selected));
+      });
+      const panel = active === "shots" ? interactiveShotMap(data.shot_map, kits)
+        : active === "passes" ? passMap(data.action_events, match, kits)
+        : penaltyGoalDiagram(data.shot_map, match);
+      content.replaceChildren(panel);
+    };
+    tabs.replaceChildren(...modes.map(mode => node("button", {
+      type: "button", role: "tab", text: mode.label, "data-mode": mode.id,
+      onclick: () => { active = mode.id; draw(); },
+    })));
+    draw();
+    return node("div", { class: "unified-match-map" }, [tabs, content]);
   }
 
   function radarChart(profile = [], title = "Radar do jogador", benchmark = [], benchmarkLabel = "Média comparativa", large = false, leader = [], leaderLabel = "Líder") {
@@ -5567,16 +5773,24 @@
   }
 
   function playerExplorer(players = [], actionEvents = []) {
-    const rows = players.filter(player => player.player_id && number(player.minutes_played) > 0);
-    if (!rows.length) return emptyState("Jogadores indisponíveis", "As estatísticas individuais ainda não estão disponíveis para esta partida.");
+    const eligible = players.filter(player => player.player_id && number(player.minutes_played) > 0);
+    if (!eligible.length) return emptyState("Jogadores indisponíveis", "As estatísticas individuais ainda não estão disponíveis para esta partida.");
+    // `impact_score` is 2026-only by design (StatsBomb keeps it null — see
+    // src/statsbomb/serving.py's module docstring); default the ranking to
+    // whichever of impact_score/profile_score ("Influência") this match
+    // actually has, so StatsBomb matches don't default-sort by an
+    // always-null column (phase E4).
+    const hasImpactScore = eligible.some(player => metricAvailable(player.impact_score));
+    let sort = { key: hasImpactScore ? "impact_score" : "profile_score", direction: "desc" };
+    const filters = { team: "all", minMinutes: 0 };
+    let rows = eligible;
     let selected = rows[0];
-    let sort = { key: "impact_score", direction: "desc" };
     const detail = node("article", { class: "player-detail-card" });
     const tbody = node("tbody");
     const thead = node("thead");
     // Fewer columns by default; the toggle reveals the whole set.
     let showAllColumns = false;
-    const CORE_COLUMNS = new Set(["player_name", "team_name", "position", "minutes_played", "impact_score", "goals", "xg"]);
+    const CORE_COLUMNS = new Set(["player_name", "team_name", "position", "minutes_played", hasImpactScore ? "impact_score" : "profile_score", "goals", "xg"]);
     const allColumns = [
       { key: "player_name", label: "Jogador", value: player => player.player_name, render: player => player.player_id
         ? profileLink("player", player.player_id, { className: "player-name-button", labelText: player.player_name })
@@ -5585,7 +5799,7 @@
       { key: "position", label: "Pos.", value: player => resolvedPlayerPosition(player, true) },
       { key: "minutes_played", label: "Min.", value: player => number(player.minutes_played) },
       { key: "impact_score", label: "Impacto", value: player => number(player.impact_score) },
-      { key: "profile_score", label: "Destaque", value: player => number(player.profile_score) },
+      { key: "profile_score", label: "Influência", value: player => number(player.profile_score) },
       { key: "goals", label: "Gols", value: player => number(player.goals) },
       { key: "xg", label: "xG", value: player => number(player.xg) },
       { key: "xa", label: "xA", value: player => number(player.xa) },
@@ -5713,10 +5927,45 @@
       }));
     }
 
+    // Team/min.-minutes filters (phase E4) — narrow `rows` before sorting;
+    // `selected` follows the filtered set so the detail panel never shows a
+    // player that's currently filtered out.
+    const teams = [...new Set(eligible.map(player => player.team_name).filter(Boolean))].sort();
+    function applyFilters() {
+      rows = eligible.filter(player =>
+        (filters.team === "all" || player.team_name === filters.team)
+        && (number(player.minutes_played) || 0) >= filters.minMinutes
+      );
+      if (!rows.some(player => player.player_id === selected.player_id)) selected = rows[0] || selected;
+      drawHeader();
+      drawRows();
+      drawDetail();
+    }
+    const filterControls = teams.length > 1 ? node("div", { class: "player-table-filters" }, [
+      node("label", {}, [
+        node("span", { text: "Seleção" }),
+        node("select", { onchange: event => { filters.team = event.target.value; applyFilters(); } }, [
+          node("option", { value: "all", text: "Todos" }),
+          ...teams.map(team => node("option", { value: team, text: displayTeamName(team) })),
+        ]),
+      ]),
+      node("label", {}, [
+        node("span", { text: "Min. minutos" }),
+        node("input", {
+          type: "number", min: "0", max: "120", step: "5", value: "0",
+          onchange: event => { filters.minMinutes = Math.max(0, number(event.target.value) || 0); applyFilters(); },
+        }),
+      ]),
+    ]) : null;
+
     drawHeader();
     drawRows();
     drawDetail();
-    return node("div", { class: "player-explorer" }, [node("div", { class: "player-table-tools" }, columnsToggle), withHorizontalScrollFade(table, { wrapClass: "player-table-scroll-wrap", bg: "var(--surface)" }), detail]);
+    return node("div", { class: "player-explorer" }, [
+      node("div", { class: "player-table-tools" }, [filterControls, columnsToggle].filter(Boolean)),
+      withHorizontalScrollFade(table, { wrapClass: "player-table-scroll-wrap", bg: "var(--surface)" }),
+      detail,
+    ]);
   }
 
   function interactiveShotMap(rows = [], kits = null) {
@@ -5841,17 +6090,30 @@
       ? [`${penaltyVerdict(match)}, após ${formatValue(match.home_score)}–${formatValue(match.away_score)} no tempo normal e prorrogação.`, ...(data.match_story || [])]
       : data.match_story || [];
     fragment.append(section("História do jogo", null, matchStoryPanel(storyLines), "", "match-summary"));
-    fragment.append(section("Top impactos da partida", null, impactPanel(data.players || []), "", "match-impact"));
+    // `action_events` is only ever set (even as []) by the StatsBomb generic
+    // path (_generic_match_detail) — TheStatsAPI's own match_detail never
+    // sets it. Used here to branch between StatsBomb's new radar-based
+    // "Top 3 impactos"/"Radares dos jogadores" (phase E2/E4) and 2026's
+    // untouched impact_score-based panel/shot map (impact_score is
+    // permanently null for StatsBomb by design).
+    const isStatsBombGeneric = data.action_events !== undefined;
+    if (isStatsBombGeneric) {
+      fragment.append(section("Top 3 impactos", null, topImpactsPanel(data.top_impacts || []), "", "match-impact"));
+    } else {
+      fragment.append(section("Top impactos da partida", null, impactPanel(data.players || []), "", "match-impact"));
+    }
     fragment.append(section("Visão geral da partida", null, matchOverview(data, match), "wide-chart match-overview", "match-overview"));
     if (data.momentum) fragment.append(section("Momentum da partida", null, momentumChart(data.momentum, match, matchKits(match)), "wide-chart", "match-momentum"));
-    fragment.append(section("Finalizações & xG", null, finalizationsPanel(data, match), "wide-chart finalizations-section", "match-finalizations"));
-    if ((data.shot_map || []).some(shot => shot.is_penalty)) {
-      fragment.append(section("Pênaltis", null, penaltyGoalDiagram(data.shot_map, match), "", "match-penalties"));
-    }
-    if (data.action_events && data.action_events.length) {
-      fragment.append(section("Mapa de passes", null, passMap(data.action_events, match, matchKits(match)), "wide-chart", "match-pass-map"));
+    fragment.append(section("Finalizações & xG", null, finalizationsPanel(data, match, { includeShotMap: !isStatsBombGeneric }), "wide-chart finalizations-section", "match-finalizations"));
+    if (isStatsBombGeneric) {
+      fragment.append(section("Mapa interativo", null, unifiedMatchMap(data, match, matchKits(match)), "wide-chart", "match-unified-map"));
+      fragment.append(section("Radares dos jogadores", null, playerRadarGrid(data.players || []), "wide-chart", "match-player-radars"));
       fragment.append(section("Rede de passes", null, passNetwork(data.action_events, match, matchKits(match)), "wide-chart", "match-pass-network"));
-      fragment.append(section("Mapa de pressão", null, pressureHeatmap(data.action_events, match, matchKits(match)), "wide-chart", "match-pressure-map"));
+      const hasPressures = (data.action_events || []).some(event => event.event_type === "Pressure" && number(event.x) !== null && number(event.y) !== null);
+      fragment.append(section("Mapa de pressão", null, pressureMapImage(data.year, match.match_id, hasPressures), "wide-chart", "match-pressure-map"));
+      fragment.append(section("Gráficos de dicionário", null, dictionaryChartsPanel(data, match), "wide-chart", "match-dictionary-charts"));
+    } else if ((data.shot_map || []).some(shot => shot.is_penalty)) {
+      fragment.append(section("Pênaltis", null, penaltyGoalDiagram(data.shot_map, match), "", "match-penalties"));
     }
     fragment.append(section("Jogadores da partida", null, playerExplorer(data.players || [], data.action_events || []), "wide-chart", "match-players"));
     fragment.append(section("Momentos do jogo", null, matchMoments(data.events || [], match), "", "match-moments"));

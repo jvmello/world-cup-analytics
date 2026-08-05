@@ -162,6 +162,7 @@ def test_silver_events_keeps_pass_and_carry_destinations(tmp_path: Path, monkeyp
                 "player_id": 100, "player": "Neymar", "location": "[60.0, 40.0]",
                 "minute": 12, "second": 5,
                 "pass_end_location": "[80.0, 35.0]", "pass_recipient": "Vinícius Júnior",
+                "pass_shot_assist": True, "pass_assisted_shot_id": "shot-1",
             },
             {
                 "id": "ev2", "match_id": "1", "type": "Carry", "team_id": 10, "team": "Brazil",
@@ -180,6 +181,7 @@ def test_silver_events_keeps_pass_and_carry_destinations(tmp_path: Path, monkeyp
     assert pass_row["pass_end_x"] == 80.0
     assert pass_row["pass_end_y"] == 35.0
     assert pass_row["pass_recipient_name"] == "Vinícius Júnior"
+    assert pass_row["pass_assisted_shot_id"] == "shot-1"
 
     carry_row = result.iloc[1]
     assert carry_row["carry_end_x"] == 70.0
@@ -400,6 +402,40 @@ def test_build_match_event_rows_classifies_pass_carry_and_defensive_events() -> 
     assert by_id["e4"]["completed"] is True
     assert by_id["e5"]["completed"] is False
     assert by_id["e6"]["completed"] is True
+
+
+def test_build_match_player_rows_computes_xa_from_assisted_shot_xg() -> None:
+    # xA = the xG of the shot a pass_shot_assist pass set up, joined via
+    # pass_assisted_shot_id -> shots.shot_id (StatsBomb parity redesign,
+    # phase E1) — previously documented as deferred/impossible, confirmed
+    # derivable against real 2022 data.
+    matches = pd.DataFrame([{
+        "match_id": 1, "home_team_id": 10, "home_team": "Brazil",
+        "away_team_id": 20, "away_team": "Croatia", "home_score": 1, "away_score": 0,
+        "competition_stage": "Group Stage", "home_team_group": "A", "away_team_group": "A",
+    }])
+    lineups = pd.DataFrame([
+        {"match_id": 1, "team_name": "Brazil", "player_id": 100, "player_name": "Neymar", "positions": [{"position": "Center Forward", "from": "00:00", "to": "90:00"}]},
+        {"match_id": 1, "team_name": "Brazil", "player_id": 101, "player_name": "Vinícius Júnior", "positions": [{"position": "Left Wing", "from": "00:00", "to": "90:00"}]},
+    ])
+    events = pd.DataFrame([
+        {
+            "match_id": 1, "player_id": 101, "team_id": 10, "team_name": "Brazil", "event_type": "Pass",
+            "minute": 40, "pass_shot_assist": True, "pass_assisted_shot_id": "s1",
+        },
+    ])
+    shots = pd.DataFrame([
+        {
+            "match_id": 1, "shot_id": "s1", "player_id": 100, "team_id": 10, "team_name": "Brazil",
+            "statsbomb_xg": 0.42, "is_goal": True,
+        },
+    ])
+
+    rows = serving.build_match_player_rows(2023, matches, lineups, events, shots)
+    by_id = {row["player_id"]: row for row in rows}
+
+    assert by_id["101"]["xa"] == 0.42
+    assert by_id["100"]["xa"] == 0.0
 
 
 def test_event_per90_aggregates_computes_progressive_pressured_and_long_ball_metrics() -> None:

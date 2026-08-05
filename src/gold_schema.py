@@ -177,6 +177,7 @@ SCHEMA_STATEMENTS = (
         team_name TEXT,
         player_id TEXT,
         player_name TEXT,
+        period INTEGER,
         minute NUMERIC,
         x NUMERIC,
         y NUMERIC,
@@ -346,7 +347,7 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "match_events": (
         "edition_year", "match_id", "event_id", "event_type", "team_id", "team_name",
-        "player_id", "player_name", "minute", "x", "y", "end_x", "end_y",
+        "player_id", "player_name", "period", "minute", "x", "y", "end_x", "end_y",
         "completed", "progressive", "counterpress", "recipient_name", "payload",
     ),
     "players_agg": (

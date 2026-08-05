@@ -357,9 +357,25 @@ def create_app(
             return raw
         return service.match_detail(year, raw_match_id)
 
+    def pressure_map_png(year: int, match_id: str) -> Response:
+        # StatsBomb-only (gold.match_events has no 2026 counterpart, see
+        # src/thestatsapi/serving.py) — matplotlib/mplsoccer image generated
+        # on request, not cached/stored (StatsBomb parity redesign, phase E5).
+        require_year(year)
+        require_safe_id(match_id)
+        raw_match_id = service.gold_payloads.resolve_match_ref(year, match_id) or match_id
+        data = service.pressure_events(year, raw_match_id)
+        if data is None:
+            raise HTTPException(status_code=404, detail="Not Found")
+        from .pressure_map import render_pressure_map_png
+
+        png = render_pressure_map_png(data.get("home_team"), data.get("away_team"), data.get("pressures") or [])
+        return Response(content=png, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
     app.get("/api/editions/{year}/teams/{team_id}")(team_detail)
     app.get("/api/editions/{year}/players/{player_id}")(player_detail)
     app.get("/api/editions/{year}/matches/{match_id}")(match_detail)
+    app.get("/api/editions/{year}/matches/{match_id}/pressure-map.png")(pressure_map_png)
     app.get("/api/editions/{year}/teams")(edition_route(service.teams, gold_endpoint="teams"))
     app.get("/api/editions/{year}/players")(edition_route(service.players, gold_endpoint="players"))
     app.get("/api/editions/{year}/profiles")(edition_route(service.profiles, gold_endpoint="profiles"))

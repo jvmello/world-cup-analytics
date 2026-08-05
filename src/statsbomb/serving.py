@@ -2,10 +2,14 @@
 
 Mirrors `thestatsapi.serving`'s shape (`GoldServingBuild` with the same
 `TABLE_COLUMNS`), but maps StatsBomb's event-level data instead of
-TheStatsAPI's already-curated analytics. `rating`/`impact_score`/`xa` stay
-NULL here on purpose — not a data gap, a product decision: rating/impact
-(and discrete events/lineups) are kept exclusive to 2026/TheStatsAPI for
-now, revisited only if 2026 itself switches to a StatsBomb source later.
+TheStatsAPI's already-curated analytics. `rating`/`impact_score` stay NULL
+here on purpose — not a data gap, a product decision: rating/impact (and
+discrete events/lineups) are kept exclusive to 2026/TheStatsAPI for now,
+revisited only if 2026 itself switches to a StatsBomb source later. `xa`
+IS populated (StatsBomb parity redesign phase E1) — the xG of the shot a
+`pass_shot_assist` pass set up, joined via `pass_assisted_shot_id`; earlier
+docstrings in this file called it undeferrable/deferred before this join
+was found to actually resolve against real data.
 `resolved_position`,
 `benchmark_position` (both scopes) and `radar`/`radar_dimensions`
 (`players_agg` only, mirroring where TheStatsAPI actually materializes them
@@ -425,11 +429,14 @@ def _event_per90_aggregates(events: pd.DataFrame) -> dict[str, dict[tuple[str, s
       TheStatsAPI's own existing (but, for StatsBomb, never-before-populated)
       `total_long_balls`/`accurate_long_balls`/`long_pass_accuracy` fields.
     Deferred (not attempted here — too ambiguous or need more silver work to
-    do properly): `big_chances_created`, `final_third_pressures`, `xa`,
+    do properly): `big_chances_created`, `final_third_pressures`,
     `formation`, `pressures_faced` (would need matching a *different*
     player's Pressure events to whoever had the ball at that moment — no
     reliable timing-proximity join built), `aerial_won` (see above — not
-    just deferred, confirmed not derivable).
+    just deferred, confirmed not derivable). `xa` is NOT computed here — it
+    joins `events`/`shots` directly in `build_match_player_rows` (needs the
+    assisted shot's own xG, not just an event count/flag), not a fit for
+    this function's per-(match,player) counting/summing shape.
     """
     if events.empty or "event_type" not in events.columns:
         return {}
@@ -666,6 +673,26 @@ def build_match_player_rows(
                 continue
             assists_by_key[key] = assists_by_key.get(key, 0) + 1
 
+    # xA = the xG of the shot a pass_shot_assist pass set up (joined via
+    # pass_assisted_shot_id -> shots.shot_id, both StatsBomb's own event
+    # "id") — confirmed derivable against real 2022 data, previously
+    # documented as impossible/deferred. StatsBomb parity redesign phase E1.
+    xa_by_key: dict[tuple[str, str], float] = {}
+    if not shots.empty and not events.empty and "pass_assisted_shot_id" in events.columns:
+        shot_xg_by_id = shots.set_index("shot_id")["statsbomb_xg"].to_dict()
+        assist_shot_events = events[
+            events.get("pass_shot_assist", pd.Series(dtype=object)).fillna(False).astype(bool)
+            & events["pass_assisted_shot_id"].notna()
+        ]
+        for _, row in assist_shot_events.iterrows():
+            key = _player_key(row["match_id"], row.get("player_id"))
+            if key is None:
+                continue
+            shot_xg = shot_xg_by_id.get(row["pass_assisted_shot_id"])
+            if shot_xg is None or pd.isna(shot_xg):
+                continue
+            xa_by_key[key] = xa_by_key.get(key, 0.0) + float(shot_xg)
+
     rows = []
     for _, lineup in lineups.iterrows():
         match_id = str(lineup.get("match_id"))
@@ -695,7 +722,7 @@ def build_match_player_rows(
                 "goals": goals_by_key.get(key, 0),
                 "assists": assists_by_key.get(key, 0),
                 "xg": round(xg_by_key.get(key, 0.0), 3),
-                "xa": None,
+                "xa": round(xa_by_key.get(key, 0.0), 3),
                 "shots": shots_by_key.get(key, 0),
                 "passes": per90.get("passes", {}).get(key, 0),
                 "accurate_passes": per90.get("accurate_passes", {}).get(key, 0),
@@ -770,6 +797,13 @@ def build_match_shot_rows(edition_year: int, shots: pd.DataFrame) -> list[dict[s
                     "has_360": bool(shot.get("has_360")),
                     "shot_end_y": number(shot.get("shot_end_y")),
                     "shot_end_z": number(shot.get("shot_end_z")),
+                    # Half (1/2/3=extra time/4-5=penalty shootout) — rides
+                    # unprocessed through silver as a raw StatsBomb passthrough
+                    # column, added here (not a new top-level column, same
+                    # precedent as shot_end_y/z) so "Visão geral" can split
+                    # shot-derived stats (xG, shots, shots on target) by
+                    # period (StatsBomb parity redesign, phase E3).
+                    "period": number(shot.get("period")),
                 },
             }
         )
@@ -855,11 +889,39 @@ def build_match_event_rows(edition_year: int, events: pd.DataFrame) -> list[dict
     subset["event_id"] = subset["event_id"].astype(str)
     subset["team_id"] = subset["team_id"].apply(lambda v: str(int(v)) if pd.notna(v) else None)
     subset["player_id"] = subset["player_id"].apply(lambda v: str(int(v)) if pd.notna(v) else None)
-    subset["payload"] = [{} for _ in range(len(subset))]
+    # `under_pressure` (Pass only) and `duel_type` ride in `payload` rather
+    # than new top-level columns (same precedent as `match_shots.payload`'s
+    # `shot_end_y`/`shot_end_z`) — needed so `webapp/data_service.py` can
+    # recompute period-filtered "passes under pressure"/"tackles" live from
+    # this table (StatsBomb parity redesign, phase E3); every other
+    # period-filterable pressing metric only needs event_type/x/completed,
+    # already top-level columns here.
+    post_is_pass = subset["event_type"].eq("Pass").to_numpy()
+    post_is_duel = subset["event_type"].eq("Duel").to_numpy()
+    under_pressure_values = (
+        subset["under_pressure"].fillna(False).astype(bool).to_numpy()
+        if "under_pressure" in subset.columns
+        else pd.Series(False, index=subset.index).to_numpy()
+    )
+    duel_type_values = (
+        subset["duel_type"].to_numpy()
+        if "duel_type" in subset.columns
+        else pd.Series(None, index=subset.index, dtype=object).to_numpy()
+    )
+    subset["payload"] = [
+        (
+            {"under_pressure": bool(pressure)}
+            if is_p
+            else ({"duel_type": duel} if is_d and pd.notna(duel) else {})
+        )
+        for is_p, is_d, pressure, duel in zip(post_is_pass, post_is_duel, under_pressure_values, duel_type_values)
+    ]
+    if "period" not in subset.columns:
+        subset["period"] = None
 
     columns = [
         "edition_year", "match_id", "event_id", "event_type", "team_id", "team_name",
-        "player_id", "player_name", "minute", "x", "y", "end_x", "end_y",
+        "player_id", "player_name", "period", "minute", "x", "y", "end_x", "end_y",
         "completed", "progressive", "counterpress", "recipient_name", "payload",
     ]
     output = subset[columns].astype(object)
@@ -901,7 +963,7 @@ def build_players_agg_rows(
         assists=("assists", "sum"),
         xg=("xg", "sum"),
         shots=("shots", "sum"),
-        **{metric: (metric, "sum") for metric in per90_metrics if metric in frame.columns},
+        **{metric: (metric, "sum") for metric in (*per90_metrics, "xa") if metric in frame.columns},
     )
     rows = []
     for _, row in grouped.iterrows():
@@ -923,7 +985,7 @@ def build_players_agg_rows(
                 "goals": number(row.get("goals")),
                 "assists": number(row.get("assists")),
                 "xg": number(row.get("xg")),
-                "xa": None,
+                "xa": round(number(row.get("xa")) or 0.0, 3),
                 "shots": number(row.get("shots")),
                 "passes": passes,
                 "accurate_passes": accurate_passes,

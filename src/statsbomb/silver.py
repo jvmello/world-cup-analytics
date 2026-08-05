@@ -138,6 +138,11 @@ def build_silver_events(edition_year: int) -> pd.DataFrame:
     silver["play_pattern"] = _column_or_none(events, "play_pattern")
     silver["pass_goal_assist"] = _column_or_none(events, "pass_goal_assist")
     silver["pass_shot_assist"] = _column_or_none(events, "pass_shot_assist")
+    # `pass_assisted_shot_id` joins a pass_shot_assist pass to the Shot event
+    # it set up (its `event_id`) — xA = that shot's own xG, aggregated in
+    # serving.py. Confirmed against real 2022 data: the join resolves to a
+    # real Shot row with a real shot_statsbomb_xg value.
+    silver["pass_assisted_shot_id"] = _column_or_none(events, "pass_assisted_shot_id")
     silver["pass_recipient_id"] = _column_or_none(events, "pass_recipient_id")
     silver["pass_recipient_name"] = _column_or_none(events, "pass_recipient")
     silver["foul_committed_card"] = _column_or_none(events, "foul_committed_card")

@@ -13,6 +13,13 @@ import pandas as pd
 from .catalog import DEFAULT_EDITION, edition_catalog
 from .curation_repository import CurationRepository
 from .gold_payloads import GoldPayloadRepository
+from .player_analytics import (
+    GOALKEEPER_RADAR_CONFIG,
+    OUTFIELD_RADAR_CONFIG,
+    build_reference_distribution,
+    calculate_player_radar,
+)
+from .player_positions import radar_profile_group
 from .thestatsapi_service import TheStatsApiBronzeService, number
 
 
@@ -280,6 +287,7 @@ class DataService:
             shots = shots.copy()
             shots["shot_end_y"] = shots["payload"].apply(lambda v: (v or {}).get("shot_end_y") if isinstance(v, dict) else None)
             shots["shot_end_z"] = shots["payload"].apply(lambda v: (v or {}).get("shot_end_z") if isinstance(v, dict) else None)
+            shots["period"] = shots["payload"].apply(lambda v: (v or {}).get("period") if isinstance(v, dict) else None)
         matches = self._rename_gold_matches(self._gold_substrate_frame(year, "matches"))
         if matches.empty:
             return shots
@@ -1034,6 +1042,7 @@ class DataService:
                 "is_penalty",
                 "shot_end_y",
                 "shot_end_z",
+                "period",
             )
             if column in frame.columns
         ]
@@ -1346,6 +1355,52 @@ class DataService:
             frame["stage"] = frame["competition_stage"]
         return frame
 
+    def _generic_action_events(self, year: int, match_id: str) -> list[dict[str, Any]]:
+        """`gold.match_events` rows for one match, flattened for direct field
+        access — shared by `_generic_match_detail` (pass map/action map/
+        momentum/`_generic_stats_comparison`) and `pressure_events` (the
+        matplotlib pressure map, phase E5) so both read `under_pressure`/
+        `duel_type` the same way instead of re-deriving them from `payload`."""
+        match_events = self._gold_substrate_frame(year, "match_events")
+        if match_events.empty or "match_id" not in match_events.columns:
+            return []
+        # `under_pressure` (Pass only) / `duel_type` (Duel only) ride inside
+        # `payload` (see build_match_event_rows) — flattened here so callers
+        # can filter on them without reaching into nested dicts, same
+        # precedent as `_gold_shots_frame`.
+        if "payload" in match_events.columns:
+            match_events = match_events.copy()
+            match_events["under_pressure"] = match_events["payload"].apply(
+                lambda v: (v or {}).get("under_pressure") if isinstance(v, dict) else None
+            )
+            match_events["duel_type"] = match_events["payload"].apply(
+                lambda v: (v or {}).get("duel_type") if isinstance(v, dict) else None
+            )
+        return self._records(match_events[match_events["match_id"].astype(str) == str(match_id)])
+
+    def pressure_events(self, year: int, match_id: str) -> dict[str, Any] | None:
+        """Feeds the matplotlib pressure-map PNG endpoint (phase E5) —
+        just the home/away team names plus each `Pressure` event's own
+        (x, y), no other match_detail machinery needed."""
+        matches = self._with_stage_alias(self.matches_frame(year))
+        if matches.empty or "match_id" not in matches.columns:
+            return None
+        row = matches[matches["match_id"].astype(str) == str(match_id)]
+        if row.empty:
+            return None
+        match = self._records(row)[0]
+        events = self._generic_action_events(year, match_id)
+        pressures = [
+            {"team_name": event.get("team_name"), "x": number(event.get("x")), "y": number(event.get("y"))}
+            for event in events
+            if event.get("event_type") == "Pressure" and number(event.get("x")) is not None and number(event.get("y")) is not None
+        ]
+        return {
+            "home_team": match.get("home_team"),
+            "away_team": match.get("away_team"),
+            "pressures": pressures,
+        }
+
     def _generic_match_detail(self, year: int, match_id: str) -> dict[str, Any] | None:
         """Builds a match_detail payload for editions with a substrate (StatsBomb)
         but no pre-computed rich payload — reuses the same fields/shapes the
@@ -1391,18 +1446,18 @@ class DataService:
             mine = match_players[match_players["match_id"].astype(str) == str(match_id)]
             players = self._records(mine)
 
+        players = self._generic_apply_match_player_radar(year, players)
+        top_impacts = self._generic_top_impacts(players)
+
         # Event-level feed (pass/carry/pressure/duel/interception/recovery/
         # block/clearance, one row per event) — powers the pass map, the
         # per-player action map, and momentum's pressing/progression series.
         # gold.match_players/match_shots are per-match *aggregates*; this is
         # the only gold table with real per-event granularity (StatsBomb
         # parity redesign, phase C).
-        match_events = self._gold_substrate_frame(year, "match_events")
-        action_events: list[dict[str, Any]] = []
-        if not match_events.empty and "match_id" in match_events.columns:
-            action_events = self._records(match_events[match_events["match_id"].astype(str) == str(match_id)])
+        action_events = self._generic_action_events(year, match_id)
 
-        stats_comparison = self._generic_stats_comparison(match, mine, shot_map)
+        stats_comparison = self._generic_stats_comparison(match, mine, shot_map, action_events)
         comparison_bars = self.thestatsapi._comparison_bars(match, stats_comparison)
         # `_match_story` reads `shot.get("xg")` — this substrate's shot_map only
         # carries `statsbomb_xg` (see `shots()`'s `map_columns`), so alias it
@@ -1411,6 +1466,24 @@ class DataService:
         match_story = self.thestatsapi._match_story(match, stats_comparison, players, story_shots)
         match_story = match_story + self._generic_tactical_notes(match, stats_comparison)
         momentum = self._generic_momentum(match, shot_map, action_events)
+
+        # Per-period "Visão geral" breakdown (1º/2º tempo, prorrogação) for
+        # the frontend's period toggle — computed once here so switching
+        # periods client-side needs no extra request, same pattern as
+        # momentum's 4-mode toggle. "all" mirrors `stats_comparison` exactly.
+        periods_present = sorted(
+            {
+                int(p)
+                for p in (number(e.get("period")) for e in action_events)
+                if p is not None
+            }
+            | {int(p) for p in (number(s.get("period")) for s in shot_map) if p is not None}
+        )
+        stats_comparison_by_period = {"all": stats_comparison}
+        for period in periods_present:
+            stats_comparison_by_period[str(period)] = self._generic_stats_comparison(
+                match, mine, shot_map, action_events, period=period
+            )
 
         return {
             "year": year,
@@ -1423,11 +1496,111 @@ class DataService:
             "events": [],
             "action_events": action_events,
             "stats_comparison": stats_comparison,
+            "stats_comparison_by_period": stats_comparison_by_period,
             "comparison_bars": comparison_bars,
             "match_story": match_story,
             "momentum": momentum,
+            "top_impacts": top_impacts,
             "notice": None,
         }
+
+    _RADAR_RATE_METRICS = {"pass_accuracy", "pressured_pass_accuracy", "long_pass_accuracy", "save_percentage", "xg_per_shot"}
+    _RADAR_METRIC_NAMES = {
+        metric
+        for config in (OUTFIELD_RADAR_CONFIG, GOALKEEPER_RADAR_CONFIG)
+        for weights in config.values()
+        for metric in weights
+    }
+
+    @classmethod
+    def _per90_transform(cls, row: dict[str, Any]) -> dict[str, Any]:
+        """Raw season/match totals -> per-90 rates for every radar metric,
+        except the ones that are already a ratio (`_RADAR_RATE_METRICS`) or
+        `minutes_played` itself. Needed because `gold.players_agg`'s radar
+        (materialized once per edition) benchmarks raw season totals against
+        other full seasons — comparable there, but meaningless if a single
+        match's raw totals were compared against a whole tournament's raw
+        totals directly. Aula_Cbf's own "influence_index" benchmarks per-90
+        rates for exactly this reason."""
+        minutes = number(row.get("minutes_played")) or 0
+        transformed = dict(row)
+        if minutes <= 0:
+            return transformed
+        for metric in cls._RADAR_METRIC_NAMES:
+            if metric in cls._RADAR_RATE_METRICS or metric == "minutes_played":
+                continue
+            value = number(row.get(metric))
+            if value is None:
+                continue
+            transformed[metric] = value * 90 / minutes
+        return transformed
+
+    def _generic_apply_match_player_radar(
+        self, year: int, match_players_rows: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Per-match player radar ("Influência") — live-computed, not the
+        same thing as the edition-scope radar already materialized in
+        `gold.players_agg` (see `_per90_transform`'s docstring for why raw
+        totals don't work here). Reuses `build_reference_distribution`/
+        `calculate_player_radar` unchanged, just feeds them per-90-
+        transformed rows; `benchmark_position` is borrowed from the
+        player's own edition-wide `players_agg` row (an edition-long cohort
+        assignment, doesn't need recomputing per match)."""
+        if not match_players_rows:
+            return match_players_rows
+        players_agg = self._gold_substrate_frame(year, "players_agg")
+        if players_agg.empty:
+            return match_players_rows
+        agg_records = self._records(players_agg)
+        reference = build_reference_distribution([self._per90_transform(row) for row in agg_records])
+        agg_by_player = {str(row.get("player_id")): row for row in agg_records}
+
+        enriched = []
+        for row in match_players_rows:
+            agg_row = agg_by_player.get(str(row.get("player_id")), {})
+            macroposition = radar_profile_group(agg_row) if agg_row else radar_profile_group(row)
+            benchmark_position = agg_row.get("benchmark_position") or macroposition
+            per90_row = {**self._per90_transform(row), "macroposition": macroposition}
+            analytics = calculate_player_radar(per90_row, reference, macroposition, reference_key=benchmark_position)
+            enriched.append({
+                **row,
+                "macroposition": macroposition,
+                "profile_score": analytics.get("profile_score"),
+                "radar": analytics.get("radar", []),
+                "radar_dimensions": analytics.get("dimensions", {}),
+            })
+        return enriched
+
+    @staticmethod
+    def _generic_top_impacts(players: list[dict[str, Any]], limit: int = 3) -> list[dict[str, Any]]:
+        """"Top N impactos da partida" — players ranked by the per-match
+        radar's `profile_score` (see `_generic_apply_match_player_radar`),
+        min. 45 minutes played (same eligibility Aula_Cbf's own
+        `_build_top_impacts` uses). Reason text built from each player's
+        own already-computed dimension scores, not a new scoring pass."""
+        eligible = [player for player in players if (number(player.get("minutes_played")) or 0) >= 45 and player.get("profile_score") is not None]
+        ranked = sorted(eligible, key=lambda player: player["profile_score"], reverse=True)[:limit]
+        results = []
+        for player in ranked:
+            dimensions = player.get("radar_dimensions") or {}
+            top_dimensions = sorted(
+                ((name, info.get("score")) for name, info in dimensions.items() if info.get("score") is not None),
+                key=lambda item: item[1],
+                reverse=True,
+            )[:2]
+            reason = (
+                f"Influência {player['profile_score']:.1f}, com destaque em " + " e ".join(name for name, _ in top_dimensions)
+                if top_dimensions else f"Influência {player['profile_score']:.1f}."
+            )
+            results.append({
+                "player_id": player.get("player_id"),
+                "player_name": player.get("player_name"),
+                "team_name": player.get("team_name"),
+                "position": player.get("resolved_position") or player.get("position"),
+                "profile_score": player["profile_score"],
+                "reason": reason,
+            })
+        return results
 
     @staticmethod
     def _generic_momentum(
@@ -1509,6 +1682,8 @@ class DataService:
         match: dict[str, Any],
         match_players: pd.DataFrame,
         shot_map: list[dict[str, Any]],
+        action_events: list[dict[str, Any]] | None = None,
+        period: int | None = None,
     ) -> list[dict[str, Any]]:
         """StatsBomb counterpart to `TheStatsApiBronzeService._stats_comparison` —
         same `{metric, section, <home_team>: value, <away_team>: value}` row
@@ -1516,7 +1691,30 @@ class DataService:
         frontend's `matchOverview` all work unmodified. `ball_possession` and
         fouls/cards aren't derivable from this substrate yet (no possession
         sequencing or foul/card aggregation) — `matchOverview` already drops
-        metrics/groups that don't resolve, so they're just absent."""
+        metrics/groups that don't resolve, so they're just absent.
+
+        With `period=None` (the whole-match default), shot-derived metrics
+        and passes/accurate_passes/ball_recoveries/tackles/interceptions/
+        counterpressures/high_turnovers/passes_under_pressure/ppda all read
+        from the whole-match values already precomputed at build time
+        (`gold.matches`' home_*/away_* pressing columns, `gold.match_players`'
+        per-match aggregates) — unchanged from before phase E3, byte-for-byte
+        the same numbers.
+
+        With a `period` given (1=1º tempo, 2=2º tempo, 3-4=prorrogação,
+        5=pênaltis), those same metrics are instead recomputed *live* from
+        `action_events`/`shot_map` (both now carry a `period` field — see
+        `build_match_event_rows`/`build_match_shot_rows`), duplicating the
+        formulas `src/statsbomb/serving.py`'s `_team_pressing_aggregates`/
+        `_event_per90_aggregates` use at build time — a deliberate tradeoff
+        (some logic lives in two places) to keep "Visão geral" itself
+        genuinely period-filterable without a live event-index. `tackles`
+        can't be recomputed this way (`gold.match_events` doesn't carry
+        `duel_type` outside `payload`'s Duel-only reading, which only
+        disambiguates *which* duel — StatsBomb's per-tackle-only aggregate
+        needs the same field, now available in `payload.duel_type`, so it
+        *is* included below alongside `passes_under_pressure` via
+        `payload.under_pressure`)."""
         home, away = match.get("home_team"), match.get("away_team")
         if not home or not away:
             return []
@@ -1527,9 +1725,20 @@ class DataService:
                 return
             rows.append({"metric": metric, "section": section, home: home_value, away: away_value})
 
-        home_xg, away_xg = number(match.get("home_xg")), number(match.get("away_xg"))
+        events = action_events or []
+        if period is not None:
+            shot_map = [s for s in shot_map if number(s.get("period")) == period]
+            events = [e for e in events if number(e.get("period")) == period]
+
+        if period is None:
+            home_xg, away_xg = number(match.get("home_xg")), number(match.get("away_xg"))
+            home_shots, away_shots = number(match.get("home_shots")), number(match.get("away_shots"))
+        else:
+            home_xg = round(sum(number(s.get("statsbomb_xg")) or 0.0 for s in shot_map if s.get("team_name") == home), 3)
+            away_xg = round(sum(number(s.get("statsbomb_xg")) or 0.0 for s in shot_map if s.get("team_name") == away), 3)
+            home_shots = sum(1 for s in shot_map if s.get("team_name") == home)
+            away_shots = sum(1 for s in shot_map if s.get("team_name") == away)
         add("expected_goals", "overview", home_xg, away_xg)
-        home_shots, away_shots = number(match.get("home_shots")), number(match.get("away_shots"))
         add("total_shots", "overview", home_shots, away_shots)
 
         on_target: dict[str, int] = {}
@@ -1543,7 +1752,7 @@ class DataService:
             on_target.get(away, 0) if away_shots is not None else None,
         )
 
-        if not match_players.empty and "team_name" in match_players.columns:
+        if period is None and not match_players.empty and "team_name" in match_players.columns:
             columns = [
                 c for c in ("passes", "accurate_passes", "recoveries", "tackles", "interceptions", "counterpressures")
                 if c in match_players.columns
@@ -1559,20 +1768,94 @@ class DataService:
             add("tackles", "defending", total(home, "tackles"), total(away, "tackles"))
             add("interceptions", "defending", total(home, "interceptions"), total(away, "interceptions"))
             add("counterpressures", "pressing", total(home, "counterpressures"), total(away, "counterpressures"))
+        elif period is not None:
+            def team_event_count(team: str, predicate: Any) -> int:
+                return sum(1 for e in events if e.get("team_name") == team and predicate(e))
 
-        # Pressing metrics — computed once at build time in
-        # src/statsbomb/serving.py::build_match_rows (event-location based:
-        # high turnovers, passes under pressure, PPDA), stored directly on
-        # gold.matches' home_*/away_* columns, same pattern as home_xg/away_xg.
-        add(
-            "high_turnovers", "pressing",
-            number(match.get("home_high_turnovers")), number(match.get("away_high_turnovers")),
-        )
-        add(
-            "passes_under_pressure", "pressing",
-            number(match.get("home_passes_under_pressure")), number(match.get("away_passes_under_pressure")),
-        )
-        add("ppda", "pressing", number(match.get("home_ppda")), number(match.get("away_ppda")))
+            add(
+                "passes", "overview",
+                team_event_count(home, lambda e: e.get("event_type") == "Pass"),
+                team_event_count(away, lambda e: e.get("event_type") == "Pass"),
+            )
+            add(
+                "accurate_passes", "overview",
+                team_event_count(home, lambda e: e.get("event_type") == "Pass" and e.get("completed")),
+                team_event_count(away, lambda e: e.get("event_type") == "Pass" and e.get("completed")),
+            )
+            add(
+                "ball_recoveries", "defending",
+                team_event_count(home, lambda e: e.get("event_type") == "Ball Recovery" and e.get("completed")),
+                team_event_count(away, lambda e: e.get("event_type") == "Ball Recovery" and e.get("completed")),
+            )
+            add(
+                "tackles", "defending",
+                team_event_count(home, lambda e: e.get("event_type") == "Duel" and e.get("duel_type") == "Tackle"),
+                team_event_count(away, lambda e: e.get("event_type") == "Duel" and e.get("duel_type") == "Tackle"),
+            )
+            add(
+                "interceptions", "defending",
+                team_event_count(home, lambda e: e.get("event_type") == "Interception"),
+                team_event_count(away, lambda e: e.get("event_type") == "Interception"),
+            )
+            add(
+                "counterpressures", "pressing",
+                team_event_count(home, lambda e: bool(e.get("counterpress"))),
+                team_event_count(away, lambda e: bool(e.get("counterpress"))),
+            )
+
+        if period is None:
+            # Pressing metrics — computed once at build time in
+            # src/statsbomb/serving.py::build_match_rows (event-location based:
+            # high turnovers, passes under pressure, PPDA), stored directly on
+            # gold.matches' home_*/away_* columns, same pattern as home_xg/away_xg.
+            add(
+                "high_turnovers", "pressing",
+                number(match.get("home_high_turnovers")), number(match.get("away_high_turnovers")),
+            )
+            add(
+                "passes_under_pressure", "pressing",
+                number(match.get("home_passes_under_pressure")), number(match.get("away_passes_under_pressure")),
+            )
+            add("ppda", "pressing", number(match.get("home_ppda")), number(match.get("away_ppda")))
+        else:
+            defensive_types = {"Interception", "Duel", "Block", "Ball Recovery"}
+            defensive_zone48_types = defensive_types | {"Pressure"}
+
+            def high_turnovers(team: str) -> int:
+                return team_event_count(
+                    team, lambda e: e.get("event_type") in defensive_types and (number(e.get("x")) or 0) >= 80
+                )
+
+            def defensive_zone48(team: str) -> int:
+                return team_event_count(
+                    team, lambda e: e.get("event_type") in defensive_zone48_types and (number(e.get("x")) or 0) >= 48
+                )
+
+            def completed_passes_zone72(team: str) -> int:
+                return team_event_count(
+                    team,
+                    lambda e: e.get("event_type") == "Pass" and e.get("completed") and (number(e.get("x")) or 0) <= 72,
+                )
+
+            def passes_under_pressure(team: str) -> int:
+                return team_event_count(
+                    team, lambda e: e.get("event_type") == "Pass" and bool(e.get("under_pressure"))
+                )
+
+            home_zone48, away_zone48 = defensive_zone48(home), defensive_zone48(away)
+            home_zone72, away_zone72 = completed_passes_zone72(home), completed_passes_zone72(away)
+            add("high_turnovers", "pressing", high_turnovers(home), high_turnovers(away))
+            add("passes_under_pressure", "pressing", passes_under_pressure(home), passes_under_pressure(away))
+            # PPDA: a team's own pressing intensity is measured by how few
+            # passes it *lets the opponent* complete in its own defensive
+            # two-thirds — home's PPDA divides away's completed-zone72
+            # passes by home's own defensive actions (same formula as
+            # build_match_rows).
+            add(
+                "ppda", "pressing",
+                round(away_zone72 / home_zone48, 2) if home_zone48 else None,
+                round(home_zone72 / away_zone48, 2) if away_zone48 else None,
+            )
         return rows
 
     def _generic_tactical_notes(
