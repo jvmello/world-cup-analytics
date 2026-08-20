@@ -24,6 +24,12 @@ radar/benchmarks stay out of scope (needs per-game team aggregates —
 `average_possession`, `recoveries_per_game`, etc. — this module's
 `teams_agg` builder doesn't compute yet).
 
+`is_starter`/`finished_match` (`match_players` only) ARE populated —
+StatsBomb's raw lineup `positions[0].start_reason`/`positions[-1].to`
+already say whether a player began/ended the match on the pitch, `None`
+when a player has no positions data at all (a real StatsBomb gap for some
+players, same edge case `_minutes_from_positions` already tolerates).
+
 No `api_payloads` are generated here (`GoldServingBuild.api_payloads` stays
 empty and no factory is passed to `replace_year`) — `DataService`'s dynamic
 `_gold_cutover_active` check only activates the pre-computed-JSON fast path
@@ -220,6 +226,35 @@ def _minutes_from_positions(positions: Any, match_end_minute: float) -> tuple[fl
         if start is not None and end is not None and end > start:
             total += end - start
     return round(total, 1), first_position
+
+
+def _is_starter(positions: Any) -> bool | None:
+    """Whether the player's first lineup stint began with StatsBomb's own
+    `start_reason == "Starting XI"` (vs. e.g. "Substitution - On
+    (Tactical)") — same raw field `_minutes_from_positions` already reads
+    the first stint's `position` from, just a different key on it. `None`
+    (not `False`) when there's no positions data at all — a real StatsBomb
+    data gap for some players (confirmed on real 2022 data), same edge
+    case `_minutes_from_positions` already returns 0.0/`None` for, not
+    something to paper over as "didn't start"."""
+    if positions is None or len(positions) == 0:
+        return None
+    return positions[0].get("start_reason") == "Starting XI"
+
+
+def _finished_match(positions: Any) -> bool | None:
+    """Whether the player's LAST lineup stint has no `to` — StatsBomb marks
+    a stint still active at the final whistle this way, so `to is None`
+    means they were on the pitch at the end, not subbed/sent off before
+    it. Paired with `is_starter`, lets the frontend build a "final XI"
+    that swaps a substituted-off starter for whoever replaced them,
+    landing on (up to) 11 per team — unlike `is_starter` alone (always the
+    original 11, ignoring what happened after) or a raw top-N-by-volume
+    cutoff (can include anyone who touched the ball, no size guarantee).
+    Same `None`-for-no-positions-data caveat as `_is_starter`."""
+    if positions is None or len(positions) == 0:
+        return None
+    return positions[-1].get("to") is None
 
 
 def _match_end_minutes(events: pd.DataFrame) -> dict[str, float]:
@@ -718,6 +753,8 @@ def build_match_player_rows(
                 "resolved_position": None,
                 "benchmark_position": None,
                 "scope": "match",
+                "is_starter": _is_starter(lineup.get("positions")),
+                "finished_match": _finished_match(lineup.get("positions")),
                 "minutes_played": minutes_played,
                 "goals": goals_by_key.get(key, 0),
                 "assists": assists_by_key.get(key, 0),

@@ -110,6 +110,8 @@ SCHEMA_STATEMENTS = (
         resolved_position TEXT,
         benchmark_position TEXT,
         scope TEXT NOT NULL DEFAULT 'match',
+        is_starter BOOLEAN,
+        finished_match BOOLEAN,
         minutes_played NUMERIC,
         goals NUMERIC,
         assists NUMERIC,
@@ -328,7 +330,7 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
     "match_players": (
         "edition_year", "match_id", "player_id", "team_id", "team_name",
         "player_name", "position", "resolved_position", "benchmark_position",
-        "scope", "minutes_played", "goals", "assists", "xg", "xa", "shots",
+        "scope", "is_starter", "finished_match", "minutes_played", "goals", "assists", "xg", "xa", "shots",
         "passes", "accurate_passes", "key_passes", "duels_won",
         "successful_dribbles", "tackles", "interceptions", "clearances",
         "recoveries", "saves", "pressures", "counterpressures",

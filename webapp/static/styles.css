@@ -251,6 +251,8 @@ tbody tr:last-child td { border-bottom: 0; }
   letter-spacing: 0;
 }
 .chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.chart-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 1000px) { .chart-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .chart-card { min-width: 0; border: 1px solid var(--line); padding: 22px; background: var(--surface); }
 .chart-card-wide { width: 100%; }
 .chart-card-head { margin-bottom: 22px; }
@@ -428,9 +430,18 @@ tbody tr:last-child td { border-bottom: 0; }
 .finalizations-panel .state-card { margin: 18px 0; }
 .shot-symbol-legend { flex-basis: 100%; color: var(--ink); }
 .xg-total-legend { justify-content: flex-end; font-size: 11px; }
-.xg-context { margin: 0 0 14px; border-left: 3px solid var(--accent); padding-left: 11px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.xg-context { margin: 0 0 14px; border-left: 3px solid var(--accent); padding-left: 11px; color: color-mix(in srgb, var(--muted) 55%, var(--ink) 45%); font-size: 11px; line-height: 1.55; }
+/* Base layout for `.comparison-team-legend` (momentum chart, "Visão geral"
+   header) — only `data-skin="2026"` had its own flex/gap rule; every other
+   skin fell through with none at all, so the two team `<span>`s (and the
+   trailing `<small>` hint) rendered flush against each other with no gap. */
+.comparison-team-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 8px; font-size: 11px; }
+.comparison-team-legend > span { display: inline-flex; align-items: center; gap: 6px; font-weight: 800; }
+.comparison-team-legend small { color: var(--muted); }
 .shot-controls { display: grid; grid-template-columns: 1fr repeat(2, minmax(180px, 260px)); gap: 12px; margin-bottom: 18px; align-items: end; }
-.shot-controls label { display: grid; gap: 7px; color: var(--muted); font-size: 10px; font-weight: 850; letter-spacing: .1em; text-transform: uppercase; }
+.shot-controls label, .pass-map-filters label { display: grid; gap: 7px; color: var(--muted); font-size: 10px; font-weight: 850; letter-spacing: .1em; text-transform: uppercase; }
+.pass-map-filters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; align-items: end; }
+.pass-map-filters select { min-width: 180px; }
 .segmented-control { display: flex; flex-wrap: wrap; gap: 8px; align-self: end; }
 .segmented-control button {
   border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 13px;
@@ -6117,7 +6128,7 @@ body.is-match-center[data-skin="2026"] .lineup-unit h4 {
   .mobile-history-link { display: inline-flex; }
   main { padding-top: 45px; }
   h1 { max-width: 100%; font-size: clamp(40px, 14vw, 58px); overflow-wrap: anywhere; }
-  .metric-grid, .card-grid, .timeline, .skeleton-grid, .feature-grid, .chart-grid, .score-grid, .capability-grid, .endpoint-grid, .lineup-grid { grid-template-columns: 1fr; }
+  .metric-grid, .card-grid, .timeline, .skeleton-grid, .feature-grid, .chart-grid, .chart-grid-3, .score-grid, .capability-grid, .endpoint-grid, .lineup-grid { grid-template-columns: 1fr; }
   body[data-page="overview"] .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   body[data-page="overview"] .metric { min-height: 102px; padding: 16px; }
   body[data-page="overview"] .metric-value { margin-top: 16px; font-size: 30px; }

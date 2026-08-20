@@ -1179,9 +1179,13 @@
   }
 
   // TheStatsAPI publishes coordinates in % (x = distance from the attacked goal along the
-  // length, y = position across the width); its rows carry the `xg`/`is_penalty` keys.
-  // Archive editions (StatsBomb) already arrive in the 120×80 space and lack those keys.
-  const shotUsesPercentUnits = item => item?.xg !== undefined || item?.is_penalty !== undefined;
+  // length, y = position across the width); its rows carry an `xg` key. Archive editions
+  // (StatsBomb) already arrive in the 120×80 space and use `statsbomb_xg` instead — `xg`
+  // is the one field genuinely exclusive to TheStatsAPI here. `is_penalty` used to be part
+  // of this check too, but both sources' shot_map now carry it (StatsBomb's since phase E),
+  // so it stopped being a reliable discriminator: it made every StatsBomb shot map read as
+  // percent-unit coordinates, distorting every marker toward the pitch's right edge.
+  const shotUsesPercentUnits = item => item?.xg !== undefined;
 
   function shotMatchLabel(shot) {
     const home = displayTeamName(shot?.home_team);
@@ -1336,6 +1340,47 @@
     ]);
   }
 
+  // Team/player filters around `passMap` — plotting every progressive pass
+  // from both teams at once is unreadable (20+ overlapping lines); default
+  // stays "all" but narrowing to one player is the more useful reading,
+  // same reasoning `interactiveShotMap` already applies to the shot map.
+  function interactivePassMap(actionEvents = [], match, kits = null) {
+    const progressivePasses = (actionEvents || []).filter(event => event.event_type === "Pass" && event.progressive);
+    if (!progressivePasses.length) return emptyState("Mapa de passes indisponível", "Não há passes progressivos com coordenadas para esta partida.");
+    const teams = [...new Set(progressivePasses.map(event => event.team_name).filter(Boolean))].sort();
+    const players = [...new Set(progressivePasses.map(event => event.player_name).filter(Boolean))].sort();
+    const selected = { team: "all", player: "all" };
+    const output = node("div", { class: "analysis-stack" });
+    const controls = node("div", { class: "pass-map-filters" }, [
+      node("label", {}, [
+        node("span", { text: "Seleção" }),
+        node("select", { onchange: event => { selected.team = event.target.value; draw(); } }, [
+          node("option", { value: "all", text: "Todos" }),
+          ...teams.map(team => node("option", { value: team, text: displayTeamName(team) })),
+        ]),
+      ]),
+      node("label", {}, [
+        node("span", { text: "Jogador" }),
+        node("select", { onchange: event => { selected.player = event.target.value; draw(); } }, [
+          node("option", { value: "all", text: "Todos os jogadores" }),
+          ...players.map(player => node("option", { value: player, text: player })),
+        ]),
+      ]),
+    ]);
+    function draw() {
+      const filtered = progressivePasses.filter(event =>
+        (selected.team === "all" || event.team_name === selected.team)
+        && (selected.player === "all" || event.player_name === selected.player)
+      );
+      output.replaceChildren(
+        node("p", { class: "shot-summary", text: `${filtered.length} de ${progressivePasses.length} passes progressivos` }),
+        passMap(filtered, match, kits),
+      );
+    }
+    draw();
+    return node("div", { class: "interactive-shot-map" }, [controls, output]);
+  }
+
   // Real server-rendered image (matplotlib/mplsoccer/seaborn KDE, see
   // webapp/pressure_map.py) — replaces the earlier native-SVG opacity-grid
   // heatmap (explicit user decision, StatsBomb parity redesign phase E5:
@@ -1353,26 +1398,45 @@
     ]);
   }
 
-  function passNetwork(actionEvents, match, kits = null) {
+  function passNetwork(actionEvents, match, kits = null, players = []) {
     const passes = (actionEvents || []).filter(event =>
       event.event_type === "Pass" && event.completed && event.player_name && event.recipient_name
       && number(event.x) !== null && number(event.y) !== null
     );
     if (!passes.length) return emptyState("Rede de passes indisponível", "Não há passes completos com recebedor identificado para esta partida.");
 
-    // Node position = each player's own average pass-origin location (a
-    // standard pass-network proxy for "where they mostly operated");
-    // edges collapse both passing directions between a pair into one
-    // connection count, capped to the 14 most involved players per team so
-    // the diagram stays readable instead of a full 22-player tangle
-    // (StatsBomb's open data doesn't reliably expose starting-XI/first-
-    // substitution timing in this generic reading path, so no lineup-based
-    // cutoff is applied — an editorial simplification, not an official
-    // pass network).
-    function buildTeamNetwork(teamName) {
+    // `is_starter`/`finished_match` (StatsBomb parity redesign, phase F/F2)
+    // — StatsBomb's raw lineup `positions[0].start_reason`/`positions[-1].to`
+    // — feed two 11-a-side readings: "Titulares" (who kicked off) and "Com
+    // substituições" (who was on the pitch at the final whistle — swaps a
+    // subbed-off starter for whoever replaced them, still ≤11 per team).
+    // Falls back to the old volume-based top-14 cutoff only when neither
+    // field has data (an editorial simplification, not an official network).
+    // `data.players[].player_name` prefers the nickname when one exists
+    // (`_apply_nickname_to_frame`, e.g. "Lionel Messi"), while `action_events`
+    // always carries the full legal name (e.g. "Lionel Andrés Messi
+    // Cuccittini") — both forms go in each set so a player matches either way.
+    function namesWhere(predicate) {
+      const names = new Set();
+      (players || []).forEach(player => {
+        if (!predicate(player)) return;
+        if (player.player_name) names.add(player.player_name);
+        if (player.full_name) names.add(player.full_name);
+      });
+      return names;
+    }
+    const starterNames = namesWhere(player => player.is_starter === true);
+    const finishedNames = namesWhere(player => player.finished_match === true);
+    const hasStarterData = starterNames.size > 0;
+    const hasFinishedData = finishedNames.size > 0;
+
+    function buildTeamNetwork(teamName, mode) {
+      const nameFilter = mode === "starters" ? starterNames : mode === "final" ? finishedNames : null;
       const positions = new Map();
       const edgeCounts = new Map();
-      passes.filter(event => event.team_name === teamName).forEach(event => {
+      passes.filter(event => event.team_name === teamName
+        && (!nameFilter || (nameFilter.has(event.player_name) && nameFilter.has(event.recipient_name)))
+      ).forEach(event => {
         const passer = event.player_name, recipient = event.recipient_name;
         const x = number(event.x), y = number(event.y);
         if (!positions.has(passer)) positions.set(passer, { sumX: 0, sumY: 0, count: 0 });
@@ -1386,7 +1450,7 @@
       const nodes = [...positions.entries()]
         .map(([name, pos]) => ({ name, x: pos.sumX / pos.count, y: pos.sumY / pos.count, passes: pos.count }))
         .sort((a, b) => b.passes - a.passes)
-        .slice(0, 14);
+        .slice(0, nameFilter ? 11 : 14);
       if (!nodes.length) return null;
       const nodeNames = new Set(nodes.map(item => item.name));
       const edges = [...edgeCounts.entries()]
@@ -1395,8 +1459,8 @@
       return { nodes, edges };
     }
 
-    function renderTeamNetwork(teamName, teamIndex) {
-      const network = buildTeamNetwork(teamName);
+    function renderTeamNetwork(teamName, teamIndex, mode) {
+      const network = buildTeamNetwork(teamName, mode);
       if (!network) return null;
       const color = kitColor(kits, teamName, teamIndex);
       const maxPasses = Math.max(...network.nodes.map(item => item.passes), 1);
@@ -1428,15 +1492,49 @@
         svg.append(attachChartTooltip(circle, tooltip));
       });
       return node("div", { class: "pitch-wrap team-split-panel" }, [
-        node("p", { class: "team-split-label", text: displayTeamName(teamName) }),
+        node("p", { class: "team-split-label", text: `${displayTeamName(teamName)} · ${network.nodes.length} jogadores` }),
         svg,
       ]);
     }
 
     const home = match?.home_team, away = match?.away_team;
-    const panels = [home ? renderTeamNetwork(home, 0) : null, away ? renderTeamNetwork(away, 1) : null].filter(Boolean);
-    if (!panels.length) return emptyState("Rede de passes indisponível", "Não há passes completos com recebedor identificado para esta partida.");
-    return node("div", { class: "team-split-grid" }, panels);
+    const modeEmptyText = {
+      starters: "Nenhum passe entre titulares com coordenadas para esta partida.",
+      final: "Nenhum passe entre quem terminou a partida em campo com coordenadas para esta partida.",
+      volume: "Não há passes completos com recebedor identificado para esta partida.",
+    };
+    function drawPanels(mode) {
+      const panels = [
+        home ? renderTeamNetwork(home, 0, mode) : null,
+        away ? renderTeamNetwork(away, 1, mode) : null,
+      ].filter(Boolean);
+      return panels.length
+        ? node("div", { class: "team-split-grid" }, panels)
+        : emptyState("Rede de passes indisponível", modeEmptyText[mode]);
+    }
+    if (!hasStarterData && !hasFinishedData) return drawPanels("volume");
+
+    const modes = [
+      hasStarterData ? { id: "starters", label: "Titulares" } : null,
+      hasFinishedData ? { id: "final", label: "Com substituições" } : null,
+    ].filter(Boolean);
+    let mode = modes[0].id;
+    const content = node("div", {});
+    const tabs = attachTabListKeyNav(node("div", { class: "segmented-control pass-network-mode-switch", role: "tablist", "aria-label": "Jogadores exibidos na rede de passes" }));
+    const draw = () => {
+      tabs.querySelectorAll("button").forEach(button => {
+        const selected = button.dataset.mode === mode;
+        button.classList.toggle("is-active", selected);
+        button.setAttribute("aria-selected", String(selected));
+      });
+      content.replaceChildren(drawPanels(mode));
+    };
+    tabs.replaceChildren(...modes.map(item => node("button", {
+      type: "button", role: "tab", text: item.label, "data-mode": item.id,
+      onclick: () => { mode = item.id; draw(); },
+    })));
+    draw();
+    return node("div", {}, [tabs, content]);
   }
 
   function penaltyGoalDiagram(shots, match) {
@@ -4499,7 +4597,7 @@
     ]);
   }
 
-  function matchSubnav() {
+  function matchSubnav(isStatsBombGeneric = false) {
     const links = [
       ["Resumo", "#match-summary"],
       ["Visão geral", "#match-overview"],
@@ -4512,7 +4610,10 @@
       ["Mapa de pressão", "#match-pressure-map"],
       ["Dicionário", "#match-dictionary-charts"],
       ["Jogadores", "#match-players"],
-      ["Momentos", "#match-moments"],
+      // "Momentos do jogo" needs a real discrete event timeline to say
+      // anything — the StatsBomb generic path never populates `data.events`
+      // (see the section gate below), so the section itself is 2026-only.
+      ...(isStatsBombGeneric ? [] : [["Momentos", "#match-moments"]]),
       ["Escalações", "#match-lineups"],
     ];
     return node("nav", { class: "match-subnav", "aria-label": "Navegação da partida" }, links.map(([labelText, href], index) =>
@@ -4556,7 +4657,7 @@
   // like replacement of impact_score.
   function topImpactsPanel(topImpacts = []) {
     if (!topImpacts.length) return emptyState("Os destaques da partida aparecerão quando houver estatísticas suficientes.");
-    return node("div", { class: "chart-grid" }, topImpacts.map(player => node("article", { class: "chart-card" }, [
+    return node("div", { class: "chart-grid-3" }, topImpacts.map(player => node("article", { class: "chart-card" }, [
       node("div", { class: "chart-card-head" }, [
         node("p", { class: "eyebrow", text: displayTeamName(player.team_name) }),
         node("h3", { text: player.player_name }),
@@ -4576,7 +4677,7 @@
       .sort((a, b) => (number(b.profile_score) || 0) - (number(a.profile_score) || 0))
       .slice(0, limit);
     if (!ranked.length) return emptyState("Os radares por jogador aparecerão quando houver estatísticas suficientes.");
-    return node("div", { class: "chart-grid" }, ranked.map(player => node("article", { class: "chart-card" }, [
+    return node("div", { class: "chart-grid-3" }, ranked.map(player => node("article", { class: "chart-card" }, [
       node("div", { class: "chart-card-head" }, [
         node("p", { class: "eyebrow", text: displayTeamName(player.team_name) }),
         node("h3", { text: player.player_name }),
@@ -4659,7 +4760,7 @@
   // heading/description pairing (StatsBomb parity redesign, phase E6).
   function dictionaryChartsPanel(data, match) {
     const players = data.players || [];
-    return node("div", { class: "chart-grid" }, [
+    return node("div", { class: "chart-grid-3" }, [
       ["Construtores de jogo", "xA e passes progressivos dos principais criadores da partida.", playmakerChart(players)],
       ["Intensidade defensiva", "Counterpress e intensidade baseada no PPDA. Quanto menor o PPDA, maior a pressão.", defensiveIntensityChart(data.stats_comparison, match)],
       ["Progressões dos jogadores", "Passes, conduções e distância percorrida em progressão durante a partida.", progressionChart(players)],
@@ -5119,7 +5220,7 @@
         button.setAttribute("aria-selected", String(selected));
       });
       const panel = active === "shots" ? interactiveShotMap(data.shot_map, kits)
-        : active === "passes" ? passMap(data.action_events, match, kits)
+        : active === "passes" ? interactivePassMap(data.action_events, match, kits)
         : penaltyGoalDiagram(data.shot_map, match);
       content.replaceChildren(panel);
     };
@@ -6080,8 +6181,16 @@
       return;
     }
     state.matchPlayers = data.players || [];
+    // `action_events` is only ever set (even as []) by the StatsBomb generic
+    // path (_generic_match_detail) — TheStatsAPI's own match_detail never
+    // sets it. Used here to branch between StatsBomb's new radar-based
+    // "Top 3 impactos"/"Radares dos jogadores" (phase E2/E4) and 2026's
+    // untouched impact_score-based panel/shot map (impact_score is
+    // permanently null for StatsBomb by design), and to drop "Momentos do
+    // jogo" for StatsBomb (no discrete event timeline to show there).
+    const isStatsBombGeneric = data.action_events !== undefined;
     const fragment = document.createDocumentFragment();
-    const subnav = matchSubnav();
+    const subnav = matchSubnav(isStatsBombGeneric);
     fragment.append(matchCenterHero(match));
     fragment.append(subnav);
     const message = first(data, ["notice", "message", "warning"]);
@@ -6090,13 +6199,6 @@
       ? [`${penaltyVerdict(match)}, após ${formatValue(match.home_score)}–${formatValue(match.away_score)} no tempo normal e prorrogação.`, ...(data.match_story || [])]
       : data.match_story || [];
     fragment.append(section("História do jogo", null, matchStoryPanel(storyLines), "", "match-summary"));
-    // `action_events` is only ever set (even as []) by the StatsBomb generic
-    // path (_generic_match_detail) — TheStatsAPI's own match_detail never
-    // sets it. Used here to branch between StatsBomb's new radar-based
-    // "Top 3 impactos"/"Radares dos jogadores" (phase E2/E4) and 2026's
-    // untouched impact_score-based panel/shot map (impact_score is
-    // permanently null for StatsBomb by design).
-    const isStatsBombGeneric = data.action_events !== undefined;
     if (isStatsBombGeneric) {
       fragment.append(section("Top 3 impactos", null, topImpactsPanel(data.top_impacts || []), "", "match-impact"));
     } else {
@@ -6108,7 +6210,7 @@
     if (isStatsBombGeneric) {
       fragment.append(section("Mapa interativo", null, unifiedMatchMap(data, match, matchKits(match)), "wide-chart", "match-unified-map"));
       fragment.append(section("Radares dos jogadores", null, playerRadarGrid(data.players || []), "wide-chart", "match-player-radars"));
-      fragment.append(section("Rede de passes", null, passNetwork(data.action_events, match, matchKits(match)), "wide-chart", "match-pass-network"));
+      fragment.append(section("Rede de passes", null, passNetwork(data.action_events, match, matchKits(match), data.players), "wide-chart", "match-pass-network"));
       const hasPressures = (data.action_events || []).some(event => event.event_type === "Pressure" && number(event.x) !== null && number(event.y) !== null);
       fragment.append(section("Mapa de pressão", null, pressureMapImage(data.year, match.match_id, hasPressures), "wide-chart", "match-pressure-map"));
       fragment.append(section("Gráficos de dicionário", null, dictionaryChartsPanel(data, match), "wide-chart", "match-dictionary-charts"));
@@ -6116,7 +6218,9 @@
       fragment.append(section("Pênaltis", null, penaltyGoalDiagram(data.shot_map, match), "", "match-penalties"));
     }
     fragment.append(section("Jogadores da partida", null, playerExplorer(data.players || [], data.action_events || []), "wide-chart", "match-players"));
-    fragment.append(section("Momentos do jogo", null, matchMoments(data.events || [], match), "", "match-moments"));
+    if (!isStatsBombGeneric) {
+      fragment.append(section("Momentos do jogo", null, matchMoments(data.events || [], match), "", "match-moments"));
+    }
     const lineups = [
       lineupPanel(data.lineups?.home, data.players || [], data.events || []),
       lineupPanel(data.lineups?.away, data.players || [], data.events || []),
