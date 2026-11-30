@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import os
+from collections.abc import Iterable
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ import pandas as pd
 
 from .catalog import DEFAULT_EDITION, edition_catalog
 from .curation_repository import CurationRepository
+from .editions import homologated_set
 from .gold_payloads import GoldPayloadRepository
 from .player_analytics import (
     GOALKEEPER_RADAR_CONFIG,
@@ -84,8 +86,12 @@ class DataService:
         curation_repository: CurationRepository | None = None,
         admin_db_path: Path | str | None = None,
         gold_payload_repository: Any | None = None,
+        homologated_editions: Iterable[int] | None = None,
     ) -> None:
         self.data_root = Path(data_root)
+        # Only homologated editions are public (webapp/editions.py); `None` = the
+        # real manifest. Tests fabricating off-manifest years pass their own set.
+        self.homologated = homologated_set(homologated_editions)
         database_path = admin_db_path or os.getenv("ADMIN_DATABASE_PATH") or self.data_root / "admin/world_cup_admin.db"
         self.curation = curation_repository or CurationRepository(database_path)
         self.thestatsapi = TheStatsApiBronzeService(
@@ -101,6 +107,7 @@ class DataService:
         return edition_catalog(
             self.data_root,
             gold_payload_repository=self.gold_payloads if self.gold_enabled else None,
+            homologated=self.homologated,
         )
 
     def years(self) -> list[int]:

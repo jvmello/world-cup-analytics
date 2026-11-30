@@ -283,7 +283,7 @@
     return link;
   }
 
-  const styledEditions = new Set(["2019", "2022", "2023", "2026"]);
+  const styledEditions = new Set(["2018", "2019", "2022", "2023", "2026"]);
   function setSkin(page, year) {
     document.body.classList.remove("is-match-center");
     document.body.dataset.page = page;
@@ -550,8 +550,10 @@
     "Jamaica": ["Jamaica", "jam"], "Nigeria": ["Nigéria", "nga"], "Thailand": ["Tailândia", "tha"],
     "Philippines": ["Filipinas", "phi"], "Ireland": ["Irlanda", "irl"], "Vietnam": ["Vietnã", "vie"],
     "Zambia": ["Zâmbia", "zam"],
+    // Seleções que só aparecem na edição 2018 (homologada em 2026-11-30).
+    "Iceland": ["Islândia", "isl"], "Peru": ["Peru", "per"], "Russia": ["Rússia", "rus"],
   };
-  const availableFlagCodes = new Set(["alg", "arg", "aus", "aut", "bel", "bih", "bra", "can", "civ", "cmr", "cod", "col", "cpv", "crc", "cro", "cuw", "cze", "den", "ecu", "egy", "eng", "esp", "fra", "ger", "gha", "hai", "irn", "irq", "jor", "jpn", "kor", "ksa", "mar", "mex", "ned", "nor", "nzl", "pan", "par", "pol", "por", "qat", "rsa", "sco", "sen", "srb", "sui", "swe", "tun", "tur", "uru", "usa", "uzb", "wal"]);
+  const availableFlagCodes = new Set(["alg", "arg", "aus", "aut", "bel", "bih", "bra", "can", "civ", "cmr", "cod", "col", "cpv", "crc", "cro", "cuw", "cze", "den", "ecu", "egy", "eng", "esp", "fra", "ger", "gha", "hai", "irn", "irq", "isl", "jor", "jpn", "kor", "ksa", "mar", "mex", "ned", "nga", "nor", "nzl", "pan", "par", "per", "pol", "por", "qat", "rsa", "rus", "sco", "sen", "srb", "sui", "swe", "tun", "tur", "uru", "usa", "uzb", "wal"]);
   const teamColors = {
     alg: "#148b4f", arg: "#74c8f0", aus: "#f7c948", aut: "#ef4444", bel: "#facc15",
     bih: "#2563eb", bra: "#f7df32", can: "#ef233c", civ: "#f97316", cmr: "#16a34a",
@@ -564,6 +566,7 @@
     por: "#22c55e", qat: "#7f1d46", rsa: "#facc15", sco: "#2563eb", sen: "#16a34a",
     srb: "#ef4444", sui: "#ef4444", swe: "#facc15", tun: "#ef4444", tur: "#ef4444",
     uru: "#60a5fa", usa: "#2563eb", uzb: "#38bdf8", wal: "#22c55e",
+    isl: "#3b82f6", nga: "#16a34a", per: "#ef4444", rus: "#ef4444",
   };
   const rawTeamName = item => first(item, ["team_name", "name", "label"], "Não informado");
   const displayTeamName = value => countryMeta[value]?.[0] || value || "Não informado";
@@ -7764,7 +7767,7 @@
     fragment.append(section("Dados e fontes", null, node("div", {}, [
       node("p", { text: "Na edição 2026, as estatísticas, eventos, escalações e demais informações analíticas têm como fonte a TheStatsAPI. Métricas derivadas — como agregações por edição, taxas por 90 minutos e percentis por posição — são cálculos próprios feitos a partir dessa fonte." }),
       node("p", {}, [
-        node("span", { text: "As edições históricas (2019, 2022, 2023) usam dados públicos da " }),
+        node("span", { text: "As edições históricas (2018, 2019, 2022, 2023) usam dados públicos da " }),
         node("a", { href: "https://github.com/statsbomb/open-data", target: "_blank", rel: "noopener", text: "StatsBomb Open Data" }),
         node("span", { text: ", sob uso não comercial. Os agregados de equipe e jogador dessas edições são calculados a partir dos eventos brutos da StatsBomb." }),
       ]),

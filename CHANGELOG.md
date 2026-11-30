@@ -7,6 +7,21 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
 ## Não lançado
 
 ### Adicionado
+- Homologação de edições (`webapp/editions.py`): só edições listadas em
+  `HOMOLOGATED_EDITIONS` (hoje 2018, 2019, 2022, 2023 e 2026) existem para o
+  site — catálogo, todas as rotas `/api/editions/{ano}/...` e as páginas
+  `/{ano}` da SPA respondem **404** para qualquer outro ano (1958–1990, que são
+  amostras parciais, ficam fora mesmo com dado em disco/Postgres). Homologar uma
+  edição é um ato por edição: edição **completa** (total em `EXPECTED_MATCHES`),
+  **estilo feito à mão** (`body[data-skin="<ano>"]` em `styles.css` + ano em
+  `styledEditions` no `app.js`) e o ano em `HOMOLOGATED_EDITIONS`;
+  `tests/test_edition_homologation.py` falha se um ano homologado não tiver o
+  estilo ou o total de partidas. A 2018 entra homologada com skin tirado da capa
+  do programa oficial (azul-royal, vermelho do troféu, dourado) e as bandeiras
+  que faltavam (Islândia, Peru, Rússia, Nigéria). `DataService`/`create_app`
+  aceitam `homologated_editions` (só para testes com anos fora do manifesto).
+  A 2018 ainda precisa de ingestão no Postgres para ir a produção
+  (`statsbomb-serving YEAR=2018`) e do calendário oficial em `docs/`.
 - Vínculo de identidade de jogador entre fontes/edições (ex.: Messi na
   StatsBomb 2022 e na TheStatsAPI 2026): nova tabela `core.player_identity_links`
   (`docker/postgres/migrations/004_player_identity_links.sql`), script de

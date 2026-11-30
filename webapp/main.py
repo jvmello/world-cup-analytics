@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Callable
 
@@ -68,6 +69,7 @@ def create_app(
     admin_db_path: Path | str | None = None,
     identity_review_enabled: bool | None = None,
     gold_payload_repository: Any | None = None,
+    homologated_editions: Iterable[int] | None = None,
 ) -> FastAPI:
     # API docs are off by default (production); to explore the API locally, start
     # with EXPOSE_API_DOCS=true. Note: the real parameter is docs_url — passing
@@ -99,6 +101,7 @@ def create_app(
         data_root,
         admin_db_path=admin_db_path,
         gold_payload_repository=gold_payload_repository,
+        homologated_editions=homologated_editions,
     )
     metrics_repo = RequestMetricsRepository()
 
@@ -587,7 +590,11 @@ code {{ color:#10ce8e; }}
                 @app.get("/{full_path:path}", include_in_schema=False)
                 def spa_fallback(full_path: str) -> FileResponse:
                     first_segment = full_path.strip("/").split("/", 1)[0]
-                    if first_segment in ("history", "about") or first_segment.isdigit():
+                    if first_segment in ("history", "about"):
+                        return spa_index()
+                    # /{year}/...: only homologated editions get a page (see
+                    # webapp/editions.py); any other year is a plain 404.
+                    if first_segment.isdigit() and int(first_segment) in service.homologated:
                         return spa_index()
                     raise HTTPException(status_code=404, detail="Not Found")
 

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+
+from .editions import homologated_set
 
 
 DEFAULT_EDITION = 2026
@@ -90,8 +93,14 @@ def _edition_meta(gold_payloads: Any | None) -> dict[int, dict[str, str]]:
     return meta
 
 
-def edition_catalog(data_root: Path, *, gold_payload_repository: Any | None = None) -> dict[str, Any]:
+def edition_catalog(
+    data_root: Path,
+    *,
+    gold_payload_repository: Any | None = None,
+    homologated: Iterable[int] | None = None,
+) -> dict[str, Any]:
     editions = []
+    allowed = homologated_set(homologated)
     fifa_root = data_root / "silver/fifa_pdf/world_cup"
     thestatsapi_root = data_root / "bronze/thestatsapi/world_cup"
     edition_meta = _edition_meta(gold_payload_repository)
@@ -106,6 +115,10 @@ def edition_catalog(data_root: Path, *, gold_payload_repository: Any | None = No
         else set()
     )
     for year in discover_editions(data_root, gold_payloads=gold_payload_repository):
+        if year not in allowed:
+            # Not homologated (see webapp/editions.py): invisible to the
+            # catalog, so every /api/editions/{year}/... route 404s for it.
+            continue
         fifa_files = list((fifa_root / str(year)).glob("*.csv"))
         is_fifa = bool(fifa_files)
         has_thestatsapi = any(

@@ -218,15 +218,20 @@ def _data_root(tmp_path: Path) -> Path:
     return root
 
 
-def _client(tmp_path: Path) -> TestClient:
-    return TestClient(create_app(data_root=_data_root(tmp_path), static_dir=None))
+def _client(tmp_path: Path, homologated_editions: list[int] | None = None) -> TestClient:
+    # `homologated_editions=None` = the real manifest (webapp/editions.py); pass a
+    # list only to exercise off-manifest years (e.g. the partial 1958 sample).
+    return TestClient(
+        create_app(data_root=_data_root(tmp_path), static_dir=None, homologated_editions=homologated_editions)
+    )
 
 
 def test_catalog_is_descending_and_2026_is_default(tmp_path: Path) -> None:
     payload = _client(tmp_path).get("/api/editions").json()
 
     assert payload["default_year"] == DEFAULT_EDITION == 2026
-    assert [item["year"] for item in payload["editions"]] == [2026, 2022, 1958]
+    # 1958 is on disk but not homologated (partial sample) -> invisible, never served.
+    assert [item["year"] for item in payload["editions"]] == [2026, 2022]
 
     fifa = payload["editions"][0]
     statsbomb = payload["editions"][1]
@@ -436,8 +441,16 @@ def test_availability_is_separate_from_analytical_views(tmp_path: Path) -> None:
     assert all("file" not in item for item in payload["capabilities"])
 
 
+def test_catalog_with_explicit_homologation_keeps_descending_order(tmp_path: Path) -> None:
+    payload = _client(tmp_path, [2026, 2022, 1958]).get("/api/editions").json()
+
+    assert [item["year"] for item in payload["editions"]] == [2026, 2022, 1958]
+
+
 def test_history_marks_incomplete_historical_samples(tmp_path: Path) -> None:
-    payload = _client(tmp_path).get("/api/history").json()
+    # Off-manifest on purpose: the partial-coverage labeling must keep working for
+    # any edition that is served, even though 1958 itself is not homologated.
+    payload = _client(tmp_path, [2026, 2022, 1958]).get("/api/history").json()
 
     assert payload["default_year"] == 2026
     assert payload["partial_advanced_coverage"] is True
