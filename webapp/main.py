@@ -592,10 +592,17 @@ code {{ color:#10ce8e; }}
                     first_segment = full_path.strip("/").split("/", 1)[0]
                     if first_segment in ("history", "about"):
                         return spa_index()
-                    # /{year}/...: only homologated editions get a page (see
-                    # webapp/editions.py); any other year is a plain 404.
-                    if first_segment.isdigit() and int(first_segment) in service.homologated:
-                        return spa_index()
+                    if first_segment.isdigit():
+                        if int(first_segment) in service.homologated:
+                            return spa_index()
+                        # Not homologated (see webapp/editions.py): the status stays 404
+                        # for crawlers/links, but the body is still the SPA so the visitor
+                        # sees "Edição não disponível" with a way out, not a raw JSON error.
+                        return FileResponse(
+                            index,
+                            status_code=404,
+                            headers={"Cache-Control": "no-store"},
+                        )
                     raise HTTPException(status_code=404, detail="Not Found")
 
     return app

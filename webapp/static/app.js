@@ -7818,6 +7818,36 @@
     els.view.replaceChildren(card);
   }
 
+  // Year in the URL that the catalog doesn't list (never homologated, retired, or
+  // mistyped): the server already answers HTTP 404 for it but still serves this SPA,
+  // so the visitor lands on a branded page with a way out instead of a raw error.
+  function isUnavailableEdition(route) {
+    return route.page !== "about" && route.page !== "history"
+      && !state.editions.some(item => editionYear(item) === route.year);
+  }
+
+  function renderEditionUnavailable(requestedYear) {
+    const isYear = /^\d{4}$/.test(requestedYear);
+    const options = state.editions.map(edition => {
+      const year = editionYear(edition);
+      const competition = editionCompetitionLabel(edition);
+      const women = competition && /feminina/i.test(competition);
+      return node("li", {}, [
+        node("a", { href: `/${year}`, text: women ? `${year} · Copa Feminina` : year }),
+      ]);
+    });
+    const card = node("section", { class: "state-card edition-unavailable", "aria-labelledby": "edition-unavailable-title" }, [
+      node("p", { class: "eyebrow", text: "Edição não disponível" }),
+      node("h2", {
+        id: "edition-unavailable-title",
+        text: isYear ? `A Copa de ${requestedYear} não está disponível` : "Esta edição não está disponível",
+      }),
+      node("p", { text: "Uma edição só entra no ar quando o acervo dela está completo. Por enquanto, estas estão disponíveis:" }),
+      node("ul", { class: "edition-unavailable-list" }, options),
+    ]);
+    els.view.replaceChildren(card);
+  }
+
   async function loadCatalog() {
     const payload = await getJSON("/editions");
     state.editions = listFrom(payload, ["editions", "items", "data"]);
@@ -7850,6 +7880,19 @@
     els.nav.classList.remove("is-open");
     try {
       if (!state.editions.length || refresh) await loadCatalog();
+      if (isUnavailableEdition(route)) {
+        // Render the chrome (selector, nav, footer) for the default edition so the
+        // header isn't a dead end, and keep `page` unmatched so no menu looks active.
+        const requestedYear = route.year;
+        state.year = DEFAULT_YEAR;
+        state.page = "unavailable";
+        state.detailId = null;
+        setSkin("unavailable", DEFAULT_YEAR);
+        renderCatalog();
+        renderEditionUnavailable(requestedYear);
+        document.title = "Edição não disponível · World Cup Analytics";
+        return;
+      }
       renderCatalog();
       if (state.page === "about") {
         renderAbout();

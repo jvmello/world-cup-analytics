@@ -73,8 +73,16 @@ def test_non_homologated_year_is_404_for_api_and_spa(tmp_path: Path) -> None:
     assert client.get("/api/editions/1990/overview").status_code == 404
     assert client.get("/api/editions/1990/matches").status_code == 404
     assert 1990 not in [e["year"] for e in client.get("/api/editions").json()["editions"]]
-    # SPA: /{year} pages only exist for homologated years.
-    assert client.get("/1990").status_code == 404
-    assert client.get("/1990/matches/1").status_code == 404
+    # SPA: /{year} pages only exist for homologated years. Any other year keeps the
+    # 404 status but still serves the app shell, so the visitor sees "Edição não
+    # disponível" (rendered client-side) instead of a raw JSON error.
+    for path in ("/1990", "/1990/matches/1", "/1234"):
+        response = client.get(path)
+        assert response.status_code == 404, path
+        assert "text/html" in response.headers["content-type"], path
+        assert 'id="view"' in response.text, path
     assert client.get("/2022").status_code == 200
     assert client.get("/about").status_code == 200
+    # Non-year unknown paths stay a plain JSON 404.
+    assert client.get("/nao-existe").status_code == 404
+    assert "text/html" not in client.get("/nao-existe").headers["content-type"]

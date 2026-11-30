@@ -20,6 +20,9 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   do programa oficial (azul-royal, vermelho do troféu, dourado) e as bandeiras
   que faltavam (Islândia, Peru, Rússia, Nigéria). `DataService`/`create_app`
   aceitam `homologated_editions` (só para testes com anos fora do manifesto).
+  O 404 de `/{ano}` mantém o **status HTTP 404** (robôs e links), mas serve o
+  app e o front renderiza "Edição não disponível" com as edições disponíveis
+  como saída (cabeçalho, seletor e rodapé da edição padrão), em vez de JSON cru.
   A 2018 ainda precisa de ingestão no Postgres para ir a produção
   (`statsbomb-serving YEAR=2018`) e do calendário oficial em `docs/`.
 - Vínculo de identidade de jogador entre fontes/edições (ex.: Messi na
