@@ -658,3 +658,13 @@ def test_players_agg_drops_squad_members_who_never_played() -> None:
     assert by_name["Late Sub"]["games"] == 1 and by_name["Late Sub"]["minutes_played"] == 12.0
     assert by_name["Starter"]["games"] == 2
     assert serving.build_players_agg_rows(2022, [row("2", "Bench Warmer", "10", 0.0)]) == []
+
+
+def test_every_statsbomb_position_in_the_ingested_editions_has_a_role() -> None:
+    # Regression (copy audit 2026-11-30): "Secondary Striker" (2018 only) had no entry, so Eriksen,
+    # De Bruyne, Gavranovic and Seferovic had no role and showed the raw English label.
+    assert serving._statsbomb_role_for("Secondary Striker") == "Segundo atacante"
+    assert serving._statsbomb_role_for("Right Center Back") == "Zagueiro"
+    assert serving._statsbomb_role_for("") is None
+    for position in ("Center Forward", "Left Center Forward", "Right Center Forward", "Secondary Striker"):
+        assert serving._statsbomb_role_for(position) in {"Centroavante", "Segundo atacante"}

@@ -630,3 +630,86 @@ def test_pg_value_writes_missing_pandas_values_as_null_not_the_string_nan() -> N
     assert _pg_value(pd.NaT, None) is None
     assert _pg_value(0.0, None) == 0.0 and _pg_value("Centroavante", None) == "Centroavante"
     assert _pg_value(None, None) is None
+
+
+def test_shots_and_events_use_the_same_display_name_as_the_roster(tmp_path: Path) -> None:
+    # Regression (copy audit 2026-11-30): the hero/shot map showed "Lionel Andrés Messi Cuccittini" while the
+    # roster showed "Lionel Messi" — and the per-player action map (matching events to the roster by name)
+    # found nothing for any player with a nickname.
+    substrate = FakeGoldSubstrate({
+        "matches": [
+            {"match_id": "m1", "home_team_name": "Argentina", "away_team_name": "Australia", "home_score": 1,
+             "away_score": 0, "stage": "Round of 16", "group_name": None, "decided_by": "regulation"},
+        ],
+        "match_players": [
+            {"match_id": "m1", "player_id": "p1", "team_name": "Argentina", "player_name": "Lionel Andrés Messi Cuccittini",
+             "position": "Right Wing", "minutes_played": 90, "goals": 1, "stats": {"player_nickname": "Lionel Messi"}},
+            {"match_id": "m1", "player_id": "p2", "team_name": "Australia", "player_name": "Mathew Ryan",
+             "position": "Goalkeeper", "minutes_played": 90, "goals": 0, "stats": {}},
+        ],
+        "match_shots": [
+            {"match_id": "m1", "shot_id": "s1", "team_name": "Argentina", "player_id": "p1",
+             "player_name": "Lionel Andrés Messi Cuccittini", "minute": 35, "xg": 0.6, "is_goal": True,
+             "is_on_target": True, "is_penalty": False, "payload": {"period": 1}},
+        ],
+        "match_events": [
+            {"match_id": "m1", "event_id": "e1", "team_name": "Argentina", "player_id": "p1",
+             "player_name": "Lionel Andrés Messi Cuccittini", "event_type": "Pass", "minute": 10, "x": 60, "y": 40,
+             "payload": {}},
+        ],
+    })
+    service = DataService(tmp_path, admin_db_path=tmp_path / "admin.db", gold_payload_repository=substrate)
+
+    payload = service.match_detail(2022, "m1")
+
+    roster_names = {player["player_name"] for player in payload["players"]}
+    assert "Lionel Messi" in roster_names
+    assert payload["shot_map"][0]["player_name"] == "Lionel Messi"
+    assert payload["match"]["goals"][0]["player_name"] == "Lionel Messi"
+    assert {event["player_name"] for event in payload["action_events"]} == {"Lionel Messi"}
+
+
+def test_team_rows_from_the_substrate_carry_per_game_rates(tmp_path: Path) -> None:
+    # Regression (state audit 2026-11-30): "Produção ofensiva e defensiva" was an empty chart and the team
+    # highlights read "— xG criado por jogo" because StatsBomb editions only had totals, not per-game rates.
+    substrate = FakeGoldSubstrate({
+        "teams_agg": [
+            {"team_id": "1", "team_name": "Argentina", "played": 7, "goals_for": 15, "goals_against": 8,
+             "xg": 12.6, "xga": 7.0, "shots": 91, "points": 13},
+            {"team_id": "2", "team_name": "Bench FC", "played": 0, "goals_for": 0, "goals_against": 0,
+             "xg": 0.0, "xga": 0.0, "shots": 0, "points": 0},
+        ],
+    })
+    service = DataService(tmp_path, admin_db_path=tmp_path / "admin.db", gold_payload_repository=substrate)
+
+    frame = service.teams_frame(2022).set_index("team_name")
+
+    assert frame.loc["Argentina", "goals_per_game"] == 2.14
+    assert frame.loc["Argentina", "goals_against_per_game"] == 1.14
+    assert frame.loc["Argentina", "xg_per_game"] == 1.8
+    assert frame.loc["Argentina", "xga_per_game"] == 1.0
+    assert frame.loc["Argentina", "shots_per_game"] == 13.0
+    assert pd.isna(frame.loc["Bench FC", "xg_per_game"])  # no games -> no rate, never a division by zero
+
+
+def test_players_payload_ships_filters_for_substrate_editions(tmp_path: Path) -> None:
+    # Regression (state audit 2026-11-30): the players page filters (position group / detailed position /
+    # team) each had a single dead option because the generic payload sent `filters: {}`.
+    substrate = FakeGoldSubstrate({
+        "players_agg": [
+            {"player_id": "1", "player_name": "Keeper One", "team_name": "Japan", "resolved_position": "Goleiro",
+             "games": 3, "minutes_played": 270, "goals": 0, "stats": {}},
+            {"player_id": "2", "player_name": "Striker Two", "team_name": "Croatia", "resolved_position": "Centroavante",
+             "games": 3, "minutes_played": 250, "goals": 3, "stats": {}},
+            {"player_id": "3", "player_name": "Second Striker", "team_name": "Croatia", "resolved_position": "Segundo atacante",
+             "games": 3, "minutes_played": 200, "goals": 1, "stats": {}},
+        ],
+    })
+    service = DataService(tmp_path, admin_db_path=tmp_path / "admin.db", gold_payload_repository=substrate)
+
+    payload = service.players(2022)
+
+    assert payload["filters"]["position_groups"] == ["Atacante", "Goleiro"]
+    assert payload["filters"]["inferred_positions"] == ["Centroavante", "Goleiro", "Segundo atacante"]
+    assert payload["filters"]["teams"] == ["Croatia", "Japan"]
+    assert {item["api_position_group"] for item in payload["items"]} == {"Goleiro", "Atacante"}

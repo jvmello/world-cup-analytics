@@ -202,6 +202,36 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   trocar de rota (caía no `<body>`); `aria-busy` não é mais liberado por uma navegação já
   substituída; a tela "Edição não disponível" é `role="status"`.
 
+### Fase 2 da auditoria UI/UX (2026-12-01) — padronização entre edições
+- **Rótulo da Copa sempre visível**: "Copa do Mundo Feminina" ou "Copa do Mundo Masculina" no topo de
+  toda edição (antes só a feminina tinha selo), no kicker das páginas e no seletor ("2023 · Feminina",
+  "2022 · Masculina"). Derivado do `gender` do catálogo, sem tocar nos dados.
+- **Vocabulário de exibição único** (`localizeLabel` em `app.js`, aplicado ao texto visível, ao
+  `placeholder` e ao `aria-label`): "Centroavante" e "Segundo atacante" viram "Atacante" em todas as
+  edições (o detalhamento por posição se funde); nas edições femininas as posições e os rótulos de
+  pessoas vão para o feminino (Goleira, Zagueira, Lateral direita, Meia ofensiva, Jogadoras, Artilheira,
+  Melhor criadora, Árbitra, Buscar jogadora…). Correspondência exata, então prosa e nomes não são
+  reescritos; as chaves internas (`macroposition`, cohorts de radar) continuam canônicas.
+  `resolvedPlayerPosition` devolve o rótulo já localizado.
+- Concordância de número: "1 gols", "1 finalizações", "aos 1 minutos" etc. passam a "1 gol", "1 finalização",
+  "1 minuto" (decimais como "0,1 gols" não mudam).
+- "Secondary Striker" (só nas escalações de 2018) agora tem papel; Eriksen, De Bruyne, Gavranović e Seferović
+  deixam de aparecer sem posição / em inglês. Requer rebuild da 2018.
+- Nomes: o gol/chute/ação no hero e nos mapas usa o mesmo nome de exibição do elenco ("Lionel Messi", não
+  "Lionel Andrés Messi Cuccittini") — `match_shots`/`match_events` agora recebem o apelido por `player_id`.
+  De quebra, o mapa de ações por jogador volta a achar os eventos de quem tem apelido (o casamento era por nome).
+- Seleções (StatsBomb): taxas por jogo (`goals_per_game`, `xg_per_game`, `xga_per_game`, `shots_per_game`,
+  `goals_against_per_game`) derivadas dos totais — "Produção ofensiva e defensiva" deixa de ser um gráfico vazio e
+  os destaques deixam de dizer "— xG criado por jogo".
+- Jogadores (StatsBomb): os filtros (grupo amplo, posição detalhada, seleção) passam a existir
+  (`filters` no payload, `api_position_group` por jogador); antes cada um tinha uma única opção morta.
+- Edições encerradas deixam de falar como torneio em andamento: rodadas da chave "Encerrada" (não "Na
+  sequência"), sem os atalhos "Hoje"/"Próximos jogos" quando não há jogo por vir, "Última fase" no lugar de
+  "Fase atual", e o seletor de seleção do Perfil mostra "Grupo G" (ou "Copa {ano}") sem "Copa 2026 · Em disputa".
+- Erros por tipo: 404 ("Não encontramos este conteúdo", sem "Tentar novamente"), 5xx ("Os dados estão
+  indisponíveis no momento") e falha de rede ("A conexão com os dados falhou"); o carregamento mostra um aviso
+  após 5 s ("Ainda carregando…").
+
 ### Adicionado
 - Calendário oficial da 2018 (`docs/world_cup_2018_official_schedule.csv`, 64 jogos) e tabela
   de grupos da 2018 (a StatsBomb só preenche 6 dos 48 jogos de grupo; os 8 grupos foram conferidos

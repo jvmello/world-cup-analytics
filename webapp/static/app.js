@@ -89,13 +89,63 @@
   const technicalKeyPattern = /(^|_)(id|source|endpoint|fetch|raw|hash|coverage|available|status|provider|competition|season)(_|$)|thestatsapi|statsbomb|api/i;
   const technicalTextPattern = /TheStats|StatsBomb|FIFA PDF|coverage|cobertura|endpoint|ingest|materializ|fonte|source|raw|hash|status técnico/i;
 
+  // Display vocabulary (phase 2, 2026-11-30). Roles and people-nouns are stored and analysed in one
+  // canonical (masculine) vocabulary; what the reader sees is localized HERE, in a single place, so every
+  // section of every edition stays consistent: simplified roles everywhere (centroavante and segundo
+  // atacante are just "atacante") and the feminine forms in the women's editions. Exact-match only, so
+  // prose and player names are never rewritten.
+  const SIMPLIFIED_ROLE_LABELS = {
+    "Centroavante": "Atacante", "Centroavantes": "Atacantes",
+    "Segundo atacante": "Atacante", "Segundos atacantes": "Atacantes",
+  };
+  const FEMININE_LABELS = {
+    "Goleiro": "Goleira", "Goleiros": "Goleiras", "Zagueiro": "Zagueira", "Zagueiros": "Zagueiras",
+    "Defensor": "Defensora", "Defensores": "Defensoras",
+    "Lateral direito": "Lateral direita", "Lateral esquerdo": "Lateral esquerda",
+    "Ala direito": "Ala direita", "Ala esquerdo": "Ala esquerda",
+    "Meia ofensivo": "Meia ofensiva", "Meia lateral direito": "Meia lateral direita",
+    "Meia lateral esquerdo": "Meia lateral esquerda", "Meia ofensivo/Ponta": "Meia ofensiva/Ponta",
+    "Jogador": "Jogadora", "Jogadores": "Jogadoras", "Jogadores utilizados": "Jogadoras utilizadas",
+    "Jogadores mais perigosos": "Jogadoras mais perigosas", "Jogadores da partida": "Jogadoras da partida",
+    "Jogador em destaque": "Jogadora em destaque", "Goleiro em destaque": "Goleira em destaque",
+    "Artilheiro": "Artilheira", "Melhor criador": "Melhor criadora",
+    "Buscar jogador": "Buscar jogadora", "Trocar jogador": "Trocar jogadora",
+    "Trocar jogadores/seleções": "Trocar jogadoras/seleções",
+    "Árbitro": "Árbitra", "Zelador da área": "Zeladora da área", "Primeiro defensor": "Primeira defensora",
+  };
+  function isWomenEdition() {
+    return first(state.edition || {}, ["gender"], "men") === "women";
+  }
+  // "1 gols", "1 finalizações", "aos 1 minutos": counts are interpolated all over the app, so singular
+  // agreement is fixed once here. The lookbehind keeps decimals ("0,1 gols", "11 gols") untouched.
+  const SINGULAR_COUNT_NOUNS = {
+    "gols": "gol", "finalizações": "finalização", "assistências": "assistência", "chutes": "chute",
+    "jogos": "jogo", "partidas": "partida", "defesas": "defesa", "minutos": "minuto", "passes certos": "passe certo",
+    "desarmes": "desarme", "interceptações": "interceptação", "pênaltis": "pênalti", "seleções": "seleção",
+  };
+  const SINGULAR_COUNT_PATTERN = new RegExp(`(?<![\\d.,])1 (${Object.keys(SINGULAR_COUNT_NOUNS).join("|")})(?![\\p{L}])`, "gu");
+  function agreeSingular(value) {
+    return value.includes("1 ") ? value.replace(SINGULAR_COUNT_PATTERN, (_match, noun) => `1 ${SINGULAR_COUNT_NOUNS[noun]}`) : value;
+  }
+  function localizeLabel(value) {
+    if (typeof value !== "string") return value;
+    const simplified = SIMPLIFIED_ROLE_LABELS[value] ?? value;
+    return agreeSingular(isWomenEdition() ? (FEMININE_LABELS[simplified] ?? simplified) : simplified);
+  }
+  // "Copa do Mundo Feminina" / "Copa do Mundo Masculina" — always spelled out, in every edition.
+  function competitionName(edition) {
+    return first(edition || {}, ["gender"], "men") === "women" ? "Copa do Mundo Feminina" : "Copa do Mundo Masculina";
+  }
+
   function node(tag, options = {}, children = []) {
     const element = document.createElement(tag);
     Object.entries(options).forEach(([key, value]) => {
       if (value === null || value === undefined) return;
       if (key === "class") element.className = value;
-      else if (key === "text") element.textContent = text(value);
+      else if (key === "text") element.textContent = localizeLabel(text(value));
+      else if (key === "placeholder") element.placeholder = localizeLabel(value);
       else if (key === "style") element.style.cssText = value;
+      else if (key === "aria-label") element.setAttribute(key, localizeLabel(value));
       else if (key.startsWith("aria-") || key.startsWith("data-") || key === "role") element.setAttribute(key, value);
       else element[key] = value;
     });
@@ -112,7 +162,9 @@
     if (!response.ok) {
       let detail = "";
       try { detail = first(await response.json(), ["detail", "message"], ""); } catch (_) { /* response has no JSON */ }
-      throw new Error(detail || `A API respondeu com status ${response.status}.`);
+      const failure = new Error(typeof detail === "string" && detail ? detail : `A API respondeu com status ${response.status}.`);
+      failure.status = response.status;
+      throw failure;
     }
     const data = await response.json();
     indexIdentity(data);
@@ -294,7 +346,8 @@
     els.select.replaceChildren();
     state.editions.forEach(edition => {
       const year = editionYear(edition);
-      els.select.append(node("option", { value: year, text: year }));
+      const cup = first(edition, ["gender"], "men") === "women" ? "Feminina" : "Masculina";
+      els.select.append(node("option", { value: year, text: `${year} · ${cup}` }));
     });
     if (!state.editions.some(item => editionYear(item) === state.year)) {
       els.select.append(node("option", { value: state.year, text: state.year }));
@@ -304,8 +357,8 @@
     els.brandYear.textContent = `Analytics · ${state.year}`;
     els.brandLink.href = `/${state.year}`;
     els.brandLink.setAttribute("aria-label", `worldcup Analytics ${state.year} — início`);
-    const competitionLabel = state.edition ? editionCompetitionLabel(state.edition) : null;
-    els.competitionBadge.hidden = !competitionLabel || competitionLabel === "Copa do Mundo";
+    const competitionLabel = state.edition ? competitionName(state.edition) : null;
+    els.competitionBadge.hidden = !competitionLabel;
     if (competitionLabel) els.competitionBadge.textContent = competitionLabel;
     const coverage = state.edition ? editionCoverage(state.edition) : "Acervo em preparação";
     // On the current edition the brand speaks for itself — the status line only shows on archive years.
@@ -347,9 +400,19 @@
     els.nav.replaceChildren(...links);
   }
 
+  let slowLoadingTimer = null;
   function showLoading() {
     els.view.setAttribute("aria-busy", "true");
     els.view.replaceChildren(els.loading.content.cloneNode(true));
+    // The skeleton alone looked frozen on slow routes (a cold match detail can take ~20 s): after a few
+    // seconds say that it is still working. Cleared by the next render/navigation.
+    clearTimeout(slowLoadingTimer);
+    slowLoadingTimer = setTimeout(() => {
+      const skeleton = els.view.querySelector(".loading-state");
+      if (skeleton && !skeleton.querySelector(".loading-slow-note")) {
+        skeleton.append(node("p", { class: "loading-slow-note", role: "status", text: "Ainda carregando — esta tela tem muitos dados e pode demorar mais um pouco." }));
+      }
+    }, 5000);
   }
 
   function pageHead(kicker, title, description) {
@@ -506,6 +569,9 @@
     meio_campista_central: "MEI", meia_ofensivo: "MEI", meia_lateral_direito: "MEI", meia_lateral_esquerdo: "MEI",
     f: "ATA", fw: "ATA", ata: "ATA", forward: "ATA", atacante: "ATA", ponta: "ATA", centroavante: "ATA",
     ponta_direita: "ATA", ponta_esquerda: "ATA", segundo_atacante: "ATA",
+    // feminine display forms (women's editions) map to the same codes
+    goleira: "GOL", zagueira: "DEF", defensora: "DEF", lateral_direita: "DEF", lateral_esquerda: "DEF",
+    ala_direita: "DEF", ala_esquerda: "DEF", meia_ofensiva: "MEI", meia_lateral_direita: "MEI", meia_lateral_esquerda: "MEI",
   };
 
   function positionLabel(value) {
@@ -519,7 +585,10 @@
   function resolvedPlayerPosition(player, compact = false) {
     const raw = player?.resolved_position || player?.primary_inferred_role || player?.api_position_group || player?.position;
     const full = { G: "Goleiro", GK: "Goleiro", D: "Defensor", DF: "Defensor", M: "Meio-campista", MF: "Meio-campista", F: "Atacante", FW: "Atacante" }[String(raw || "").toUpperCase()] || raw || "Posição não informada";
-    return compact ? positionLabel(full) : String(full);
+    // Non-compact is what the reader sees (interpolated into tooltips, subtitles and the position breakdown),
+    // so it carries the display vocabulary too: "Centroavante"/"Segundo atacante" are both "Atacante" (the
+    // breakdown then merges them), and the women's editions read "Zagueira", "Goleira"...
+    return compact ? positionLabel(full) : localizeLabel(String(full));
   }
   const countryMeta = {
     "Algeria": ["Argélia", "alg"], "Argentina": ["Argentina", "arg"], "Australia": ["Austrália", "aus"],
@@ -1934,7 +2003,7 @@
 
   function dashboardShell(title, description, data) {
     const fragment = document.createDocumentFragment();
-    fragment.append(pageHead(`Copa do Mundo · ${state.year}`, title, description));
+    fragment.append(pageHead(`${competitionName(state.edition)} · ${state.year}`, title, description));
     const message = first(data, ["notice", "message", "coverage_message", "warning"]);
     if (message && !technicalTextPattern.test(message)) fragment.append(node("aside", { class: "notice", text: message }));
     return fragment;
@@ -2160,12 +2229,21 @@
     ]);
   }
 
+  // "Na sequência" only makes sense while the tournament is running: a round whose matches are all
+  // finished says so, instead of every round of a finished edition reading "Na sequência".
+  function bracketRoundStatusLabel(round, summary) {
+    const matches = round.matches || [];
+    const finished = matches.length > 0 && matches.every(match => String(match.status || "").toLowerCase() === "finished");
+    if (finished) return "Encerrada";
+    return round.name === summary.current_phase ? "Fase atual" : "Na sequência";
+  }
+
   function homeBracketSummary(summary) {
     const rounds = summary?.rounds || [];
     if (!rounds.length) return null;
     return node("div", { class: "home-bracket-summary" }, [
       node("div", { class: "home-bracket-rounds" }, rounds.map(round => node("article", { class: "home-bracket-round" }, [
-        node("header", {}, [node("small", { text: round.name === summary.current_phase ? "Fase atual" : "Na sequência" }), node("h3", { text: round.name })]),
+        node("header", {}, [node("small", { text: bracketRoundStatusLabel(round, summary) }), node("h3", { text: round.name })]),
         node("div", { class: "home-bracket-matches" }, (round.matches || []).slice(0, 4).map(match => homeBracketMatch(match, round.id))),
       ]))),
       routeLink("Ver chave completa", "competition", null, { className: "home-bracket-cta", children: [
@@ -2819,7 +2897,7 @@
     const numberInputs = [];
     const controls = node("div", { class: "overview-filter-grid" }, [
       overviewSelect("Posição (grupo amplo)", "positionGroup", [["all", "Todos"], ...(data.filters?.position_groups || []).map(value => [value, value])]),
-      overviewSelect("Posição (detalhada)", "inferredPosition", [["all", "Todas"], ...(data.filters?.inferred_positions || []).map(value => [value, value])]),
+      overviewSelect("Posição (detalhada)", "inferredPosition", [["all", "Todas"], ...[...new Set((data.filters?.inferred_positions || []).map(localizeLabel))].map(value => [value, value])]),
       overviewSelect("Seleção", "team", [["all", "Todas"], ...(data.filters?.teams || []).map(value => [value, displayTeamName(value)])]),
       overviewNumber("Minutos mínimos", "minMinutes", 30), overviewNumber("Finalizações mínimas", "minShots", 1), overviewNumber("Jogos mínimos", "minGames", 1),
     ]);
@@ -2835,7 +2913,7 @@
     function filtered() {
       return players.filter(player => {
         if (filters.positionGroup !== "all" && player.api_position_group !== filters.positionGroup) return false;
-        if (filters.inferredPosition !== "all" && resolvedPlayerPosition(player) !== filters.inferredPosition) return false;
+        if (filters.inferredPosition !== "all" && localizeLabel(resolvedPlayerPosition(player)) !== filters.inferredPosition) return false;
         if (filters.team !== "all" && player.team_name !== filters.team) return false;
         if (!filters.qualified) return true;
         if (number(player.minutes_played) < filters.minMinutes) return false;
@@ -4135,8 +4213,9 @@
   function matchFilterBar({ rows, filters, stages, selected, onChange }) {
     const selects = {};
     const pillGroups = {};
+    const hasUpcoming = rows.some(match => !["Encerrado", "Aguardando resultado"].includes(matchPublicStatus(match)));
     const statusOptions = ["Encerrado", "Próximos", "Hoje", "Ao vivo", "A definir", "Aguardando resultado"]
-      .filter(value => value === "Próximos" || rows.some(match => matchPublicStatus(match) === value));
+      .filter(value => value === "Próximos" ? hasUpcoming : rows.some(match => matchPublicStatus(match) === value));
 
     const refreshPills = () => {
       Object.entries(pillGroups).forEach(([key, group]) => {
@@ -4188,8 +4267,8 @@
         node("div", { class: "matches-filter-grid" }, secondaryFields),
       ]) : null,
       node("div", { class: "matches-filter-actions" }, [
-        node("button", { type: "button", text: "Hoje", onclick: () => setShortcut("date", new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date())) }),
-        node("button", { type: "button", text: "Próximos jogos", onclick: () => setShortcut("status", "Próximos") }),
+        hasUpcoming ? node("button", { type: "button", text: "Hoje", onclick: () => setShortcut("date", new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date())) }) : null,
+        hasUpcoming ? node("button", { type: "button", text: "Próximos jogos", onclick: () => setShortcut("status", "Próximos") }) : null,
         node("button", { type: "button", text: "Encerrados", onclick: () => setShortcut("status", "Encerrado") }),
         node("button", { type: "button", class: "is-clear", text: "Limpar filtros", onclick: clear }),
       ]),
@@ -4203,7 +4282,9 @@
     const summary = data.summary || {};
     fragment.append(node("div", { class: "matches-summary-strip" }, [
       ["Partidas", summary.matches], ["Encerradas", summary.finished], ["Próximas", summary.upcoming],
-      ["Gols", summary.goals], ["Gols por jogo", summary.goals_per_match], ["Fase atual", summary.current_phase],
+      ["Gols", summary.goals], ["Gols por jogo", summary.goals_per_match],
+      // "Fase atual" is meaningless once the last match is played (it would read "Final" forever)
+      [summary.upcoming ? "Fase atual" : "Última fase", summary.current_phase],
     ].filter(([, value]) => value !== null && value !== undefined).map(([labelText, value]) => node("div", {}, [node("strong", { text: formatValue(value) }), node("span", { text: labelText })]))));
     if (!data.items?.length) {
       fragment.append(emptyState("Calendário ainda não disponível", "As partidas aparecerão assim que forem publicadas."));
@@ -7151,7 +7232,7 @@
         results.replaceChildren(node("p", { class: "profile-selector-empty", text: "Nenhuma seleção encontrada com essa busca." }));
         return;
       }
-      results.replaceChildren(...matches.map(team => node("button", { type: "button", class: team.team_id === selectedId ? "is-selected" : "", onclick: () => selectTeam(team) }, [flagNode(team), node("span", {}, [node("strong", { text: teamName(team) }), node("small", { text: `${team.group_name ? `Grupo ${team.group_name}` : "Copa 2026"} · ${team.classification_status || "Em disputa"}` })])])));
+      results.replaceChildren(...matches.map(team => node("button", { type: "button", class: team.team_id === selectedId ? "is-selected" : "", onclick: () => selectTeam(team) }, [flagNode(team), node("span", {}, [node("strong", { text: teamName(team) }), node("small", { text: [team.group_name ? `Grupo ${team.group_name}` : `Copa ${state.year}`, team.classification_status].filter(Boolean).join(" · ") })])])));
     }
     function drawTabs() {
       const definitions = selectedData ? teamProfileTabs(selectedData) : [];
@@ -7167,7 +7248,7 @@
     async function selectTeam(team) {
       selectedId = team.team_id; selectedData = null; activeTab = "general"; const current = ++token;
       selected.closest(".profile-selector-panel")?.classList.add("is-collapsed");
-      selected.replaceChildren(flagNode(team), node("strong", { text: teamName(team) }), node("span", { text: team.group_name ? `Grupo ${team.group_name}` : "Copa 2026" }), swapTeam);
+      selected.replaceChildren(flagNode(team), node("strong", { text: teamName(team) }), node("span", { text: team.group_name ? `Grupo ${team.group_name}` : `Copa ${state.year}` }), swapTeam);
       history.replaceState(null, "", profileHref("team", selectedId)); drawResults(); drawTabs(); drawDetail();
       try { const payload = await getJSON(`/editions/${state.year}/teams/${encodeURIComponent(selectedId)}`); if (current === token) { selectedData = payload; drawTabs(); drawDetail(); } }
       catch (error) { if (error?.name !== "AbortError") detail.replaceChildren(emptyState("Perfil indisponível", "Não foi possível carregar esta seleção.")); }
@@ -7451,7 +7532,7 @@
         flagNode(team, "flag-large"),
         node("span", {}, [
           node("strong", { text: teamName(team) }),
-          node("small", { text: [team.group_name ? `Grupo ${team.group_name}` : "Copa 2026", team.classification_status].filter(Boolean).join(" · ") }),
+          node("small", { text: [team.group_name ? `Grupo ${team.group_name}` : `Copa ${state.year}`, team.classification_status].filter(Boolean).join(" · ") }),
           node("small", { text: `${formatValue(team.played)} jogos · ${formatValue(team.wins)} vitórias · saldo de xG ${signedStandingValue(team.xg_difference)}` }),
           profileLink("team", team.team_id, { className: "action-link compare-profile-cta", labelText: `Ver perfil de ${teamName(team)}` }),
         ]),
@@ -7503,7 +7584,7 @@
     function entityRow(row) {
       const primary = kind === "team" ? teamName(row) : personName(row);
       const secondary = kind === "team"
-        ? `${row.group_name ? `Grupo ${row.group_name}` : "Copa 2026"} · ${row.classification_status || "Em disputa"}`
+        ? [row.group_name ? `Grupo ${row.group_name}` : `Copa ${state.year}`, row.classification_status].filter(Boolean).join(" · ")
         : `${displayTeamName(row.team_name)} · ${resolvedPlayerPosition(row)}`;
       return [flagNode(row), node("span", {}, [node("strong", { text: primary }), node("small", { text: secondary })])];
     }
@@ -7712,7 +7793,7 @@
     return node("article", { class: "team-profile-view" }, [
       node("header", { class: "player-profile-identity team-profile-identity" }, [
         flagNode(team, "flag-large"),
-        node("span", {}, [node("small", { text: [team.group_name ? `Grupo ${team.group_name}` : "Copa 2026", team.classification_status].filter(Boolean).join(" · ") }), node("h3", { text: teamName(team) }), node("p", { text: `${formatValue(team.played)} jogos · ${formatValue(team.wins)} vitórias · ${formatValue(team.goals_for)} gols · saldo de xG ${signedStandingValue(team.xg_difference)}` })]),
+        node("span", {}, [node("small", { text: [team.group_name ? `Grupo ${team.group_name}` : `Copa ${state.year}`, team.classification_status].filter(Boolean).join(" · ") }), node("h3", { text: teamName(team) }), node("p", { text: `${formatValue(team.played)} jogos · ${formatValue(team.wins)} vitórias · ${formatValue(team.goals_for)} gols · saldo de xG ${signedStandingValue(team.xg_difference)}` })]),
         node("a", { href: compareHref("team", team.team_id), class: "profile-compare-shortcut", text: "Comparar com outra seleção" }),
       ]),
       profileSummaryLine([metricWithComparison("Jogos", team.played), metric("wins", "Vitórias"), metric("goals_for", "Gols"), metric("xg", "xG"), metric("xga", "xG cedido"), metric("xg_difference", "Saldo de xG")]),
@@ -7875,11 +7956,20 @@
 
   function renderError(error) {
     if (error?.name === "AbortError") return;
+    const status = number(error?.status);
+    // Told apart by what actually happened: a missing page is not a network problem, and retrying a 404 is pointless.
+    const kind = status === 404
+      ? { eyebrow: "Não encontrado", title: "Não encontramos este conteúdo", detail: "O link pode estar incorreto, ou este conteúdo não existe nesta edição.", retry: false }
+      : status !== null && status >= 500
+        ? { eyebrow: "Não foi possível carregar", title: "Os dados estão indisponíveis no momento", detail: "O servidor não conseguiu responder. Tente novamente em instantes.", retry: true }
+        : { eyebrow: "Não foi possível carregar", title: "A conexão com os dados falhou", detail: "Verifique sua conexão e tente novamente.", retry: true };
     const card = node("section", { class: "state-card", role: "alert" }, [
-      node("p", { class: "eyebrow", text: "Não foi possível carregar" }),
-      node("h2", { text: "A conexão com os dados falhou" }),
-      node("p", { text: "Tente novamente em instantes." }),
-      node("button", { type: "button", text: "Tentar novamente", onclick: () => navigate(true) }),
+      node("p", { class: "eyebrow", text: kind.eyebrow }),
+      node("h2", { text: kind.title }),
+      node("p", { text: kind.detail }),
+      kind.retry
+        ? node("button", { type: "button", text: "Tentar novamente", onclick: () => navigate(true) })
+        : node("a", { href: routePath(state.year, "overview"), text: `Ir para o início de ${state.year}` }),
     ]);
     els.view.replaceChildren(card);
   }
@@ -7991,6 +8081,7 @@
       // A navigation superseded by a newer one must not declare the view "not busy" (or move focus):
       // the skeleton of the newer route is still on screen (a11y audit 2026-11-30, WCAG 4.1.3).
       if (state.controller === navigationController) {
+        clearTimeout(slowLoadingTimer);
         els.view.setAttribute("aria-busy", "false");
         moveFocusToContent();
       }

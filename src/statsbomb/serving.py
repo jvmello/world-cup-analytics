@@ -91,6 +91,9 @@ _STATSBOMB_POSITION_TO_ROLE: dict[str, str] = {
     "Center Forward": "Centroavante",
     "Left Center Forward": "Segundo atacante",
     "Right Center Forward": "Segundo atacante",
+    # Only the 2018 lineups use this label (16 stints: Eriksen, De Bruyne, Gavranovic, Seferovic...); without
+    # it those players had no role and fell out of position-based cohorts/labels (shown in English).
+    "Secondary Striker": "Segundo atacante",
 }
 
 

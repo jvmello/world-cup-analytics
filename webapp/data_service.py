@@ -21,7 +21,7 @@ from .player_analytics import (
     build_reference_distribution,
     calculate_player_radar,
 )
-from .player_positions import radar_profile_group
+from .player_positions import position_group_for_role, radar_profile_group
 from .thestatsapi_service import TheStatsApiBronzeService, number
 
 
@@ -232,6 +232,30 @@ class DataService:
         # still showed the full legal name).
         if table in ("players_agg", "match_players") and not frame.empty:
             frame = self._apply_nickname_to_frame(frame)
+        # match_shots / match_events carry only the legal name, so the hero's goal list, the shot map and
+        # the action maps spelled "Lionel Andrés Messi Cuccittini" while the rosters said "Lionel Messi" —
+        # and `event.player_name === player.player_name` (the per-player action map) never matched for any
+        # player with a nickname. Same display name everywhere, joined by player_id.
+        if table in ("match_shots", "match_events") and not frame.empty:
+            frame = self._apply_nickname_by_player_id(year, frame)
+        return frame
+
+    def _apply_nickname_by_player_id(self, year: int, frame: pd.DataFrame) -> pd.DataFrame:
+        if "player_id" not in frame.columns or "player_name" not in frame.columns:
+            return frame
+        roster = pd.DataFrame(self.gold_payloads.substrate_rows(year, "match_players") or [])
+        if roster.empty or not {"stats", "player_id"}.issubset(roster.columns):
+            return frame
+        nicknames = roster["stats"].apply(
+            lambda value: value.get("player_nickname") if isinstance(value, dict) else None
+        )
+        known = nicknames.notna()
+        if not known.any():
+            return frame
+        names = dict(zip(roster.loc[known, "player_id"].astype(str), nicknames[known]))
+        frame = frame.copy()
+        mapped = frame["player_id"].astype(str).map(names)
+        frame["player_name"] = mapped.where(mapped.notna(), frame["player_name"])
         return frame
 
     @staticmethod
@@ -274,6 +298,20 @@ class DataService:
         frame = frame.copy()
         if "goals_for" in frame.columns and "goals" not in frame.columns:
             frame["goals"] = frame["goals_for"]
+        # Per-game rates. The 2026 payload ships them precomputed; this substrate only has totals, so the
+        # teams page (attack/defence production chart, "Melhor ataque"/"Defesa mais sólida" highlights)
+        # had nothing to read and printed "— xG criado por jogo" with an empty chart (audit 2026-11-30).
+        if "played" in frame.columns:
+            played = pd.to_numeric(frame["played"], errors="coerce").where(lambda value: value > 0)
+            for total, per_game in (
+                ("goals_for", "goals_per_game"),
+                ("goals_against", "goals_against_per_game"),
+                ("xg", "xg_per_game"),
+                ("xga", "xga_per_game"),
+                ("shots", "shots_per_game"),
+            ):
+                if total in frame.columns and per_game not in frame.columns:
+                    frame[per_game] = (pd.to_numeric(frame[total], errors="coerce") / played).round(2)
         return frame
 
     @staticmethod
@@ -889,9 +927,22 @@ class DataService:
             )
             if column in frame.columns
         ]
+        # Filters for the players page. The 2026 payload ships them precomputed; this generic path sent
+        # none, so "Posição (grupo amplo)", "Posição (detalhada)" and "Seleção" each had a single dead option.
+        filters: dict[str, list[str]] = {}
+        if not frame.empty and "resolved_position" in frame.columns:
+            frame = frame.copy()
+            frame["api_position_group"] = frame["resolved_position"].map(
+                lambda role: position_group_for_role(role) if isinstance(role, str) else None
+            )
+            filters["position_groups"] = sorted(frame["api_position_group"].dropna().unique())
+            filters["inferred_positions"] = sorted(frame["resolved_position"].dropna().unique())
+        if not frame.empty and "team_name" in frame.columns:
+            filters["teams"] = sorted(frame["team_name"].dropna().unique())
         return {
             "year": year,
             "available": available,
+            "filters": filters,
             "summary": {
                 "players": int(frame["player_name"].nunique())
                 if "player_name" in frame.columns
