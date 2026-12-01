@@ -1216,7 +1216,9 @@ def test_competition_uses_full_width_group_games_tooltips_and_direct_navigation(
     assert "function competitionKickoffLabel" in competition
     assert "homeMatchIsLive(match)" in competition
     assert 'return "Aguardando resultado"' in competition
-    assert 'text: "As 8 melhores seleções em 3º lugar avançam para a Fase de 32."' in competition
+    # the number of best-third slots comes from the payload (2026: 8, 2019: 4) — never hardcoded
+    assert "As ${bestThirdSlots()} melhores seleções em 3º lugar avançam para" in competition
+    assert "function bestThirdSlots" in competition and "As 8 melhores" not in competition
     assert 'text: "Critério exibido: pontos, saldo de gols e gols pró."' in competition
     assert "knockout-result-note" in competition
     assert "Mata-mata em andamento" in competition
@@ -1459,7 +1461,8 @@ def test_match_center_has_full_width_score_and_pointed_chart_goals() -> None:
         app_js.index("function matchSubnav")
     ]
 
-    assert 'node("h1"' not in hero
+    # the hero is a score card, not a headline: its only h1 is the screen-reader-only one
+    assert hero.count('node("h1"') == 1 and 'node("h1", { class: "sr-only"' in hero
     assert "starPoints(" in app_js
     assert 'class: `xg-point team-${teamIndex % 2} is-goal`' in app_js
     assert "xG final" in app_js

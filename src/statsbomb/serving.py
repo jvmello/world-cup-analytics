@@ -152,6 +152,20 @@ def _with_position_analytics(rows: list[dict[str, Any]], *, compute_radar: bool)
 # during this build), not memory — real-world group draws aren't derivable
 # from the match data itself.
 _GROUP_FALLBACK: dict[int, dict[str, str]] = {
+    # 2018 (men's, Russia): StatsBomb only fills the group on 6 of 48 group-stage rows. The eight
+    # groups below were checked against the data itself — each is exactly one connected component
+    # of the group-stage match graph (4 teams, all playing each other), and the few labels StatsBomb
+    # does provide (Uruguay A, Brazil E, South Korea F) agree.
+    2018: {
+        "Russia": "A", "Saudi Arabia": "A", "Egypt": "A", "Uruguay": "A",
+        "Portugal": "B", "Spain": "B", "Morocco": "B", "Iran": "B",
+        "France": "C", "Australia": "C", "Peru": "C", "Denmark": "C",
+        "Argentina": "D", "Iceland": "D", "Croatia": "D", "Nigeria": "D",
+        "Brazil": "E", "Switzerland": "E", "Costa Rica": "E", "Serbia": "E",
+        "Germany": "F", "Mexico": "F", "Sweden": "F", "South Korea": "F",
+        "Belgium": "G", "Panama": "G", "Tunisia": "G", "England": "G",
+        "Poland": "H", "Senegal": "H", "Colombia": "H", "Japan": "H",
+    },
     2023: {
         "New Zealand": "A", "Norway": "A", "Philippines": "A", "Switzerland": "A",
         "Australia": "B", "Ireland": "B", "Nigeria": "B", "Canada": "B",
@@ -212,19 +226,41 @@ def _parse_clock(value: Any) -> float | None:
 
 
 def _minutes_from_positions(positions: Any, match_end_minute: float) -> tuple[float, str | None]:
+    """Minutes on the pitch from a lineup's position stints (`from`/`to` match-clock strings).
+
+    Stints must run forward: in matches that went to a penalty shootout StatsBomb re-lists the
+    positions with the clock going BACKWARDS (Messi in the 2022 final: 00:00-112:50, 112:50-66:21,
+    then 66:21-open). Summing the open one to the end of the match gave 212 minutes in a single game.
+    A stint that ends before it starts, or starts before the previous one ended, is such an artefact:
+    it is ignored — but if it was left open ("still on the pitch"), the player did finish the match,
+    so the time from the last valid stint's end to the final whistle is credited."""
     if positions is None or len(positions) == 0:
         return 0.0, None
     total = 0.0
+    cursor = 0.0  # end of the last valid stint
     first_position = None
+    finished_on_pitch = False
     for stint in positions:
         if first_position is None:
             first_position = stint.get("position")
         start = _parse_clock(stint.get("from"))
         end = _parse_clock(stint.get("to"))
+        if start is None:
+            continue
+        in_order = start >= cursor - 1.0  # a position change starts where the previous stint ended
         if end is None:
-            end = match_end_minute
-        if start is not None and end is not None and end > start:
+            if in_order:
+                if match_end_minute > start:
+                    total += match_end_minute - start
+                    cursor = match_end_minute
+            else:
+                finished_on_pitch = True
+            continue
+        if end > start and in_order:
             total += end - start
+            cursor = end
+    if finished_on_pitch and match_end_minute > cursor:
+        total += match_end_minute - cursor
     return round(total, 1), first_position
 
 
@@ -255,6 +291,45 @@ def _finished_match(positions: Any) -> bool | None:
     if positions is None or len(positions) == 0:
         return None
     return positions[-1].get("to") is None
+
+
+# StatsBomb `period` 5 is the penalty shootout. It is NOT part of the match: its
+# kicks are not goals/shots/xG, they don't extend the minutes played, and the
+# match score (`home_score`/`away_score`) already excludes them. They are kept
+# only as `gold.match_shots` rows (flagged by payload.period == 5) so the
+# penalty diagram can draw them, and summarised into penalty_*_score/winner.
+SHOOTOUT_PERIOD = 5
+_EXTRA_TIME_PERIODS = (3, 4)
+
+
+def _split_shootout(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(match play, shootout) halves of a silver events/shots frame."""
+    if frame.empty or "period" not in frame.columns:
+        return frame, frame.iloc[0:0]
+    in_shootout = pd.to_numeric(frame["period"], errors="coerce").eq(SHOOTOUT_PERIOD)
+    return frame[~in_shootout], frame[in_shootout]
+
+
+def _shootout_goals(shootout_shots: pd.DataFrame) -> dict[tuple[str, str], int]:
+    """Goals scored per (match_id, team_id) in the shootout. A team that took
+    kicks but scored none still gets an explicit 0, so "a shootout happened"
+    is distinguishable from "no shootout" (key absent)."""
+    goals: dict[tuple[str, str], int] = {}
+    for _, shot in shootout_shots.iterrows():
+        key = _team_key(shot.get("match_id"), shot.get("team_id"))
+        if key is None:
+            continue
+        goals[key] = goals.get(key, 0) + (1 if bool(shot.get("is_goal")) else 0)
+    return goals
+
+
+def _extra_time_match_ids(events: pd.DataFrame) -> set[str]:
+    """Matches that had extra time (any event in period 3 or 4)."""
+    if events.empty or "period" not in events.columns:
+        return set()
+    period = pd.to_numeric(events["period"], errors="coerce")
+    played = events[period.isin(_EXTRA_TIME_PERIODS)]["match_id"].dropna().unique()
+    return {str(int(match_id)) for match_id in played}
 
 
 def _match_end_minutes(events: pd.DataFrame) -> dict[str, float]:
@@ -544,9 +619,16 @@ def build_match_rows(
     matches: pd.DataFrame,
     events: pd.DataFrame,
     shots: pd.DataFrame,
+    *,
+    shootout_goals: dict[tuple[str, str], int] | None = None,
+    extra_time_matches: set[str] | None = None,
 ) -> list[dict[str, Any]]:
+    """`events`/`shots` are the MATCH-PLAY frames (shootout already removed, see
+    `_split_shootout`); the shootout only enters through `shootout_goals`."""
     if matches.empty:
         return []
+    shootout_goals = shootout_goals or {}
+    extra_time_matches = extra_time_matches or set()
 
     shot_agg = pd.DataFrame()
     if not shots.empty:
@@ -581,9 +663,25 @@ def build_match_rows(
         away_score = number(match.get("away_score"))
         winner_name = None
         decided_by = None
-        if home_score is not None and away_score is not None and home_score != away_score:
-            winner_name = match.get("home_team") if home_score > away_score else match.get("away_team")
-            decided_by = "regulation"
+        penalty_home_score = None
+        penalty_away_score = None
+        if home_score is not None and away_score is not None:
+            if home_score != away_score:
+                winner_name = match.get("home_team") if home_score > away_score else match.get("away_team")
+                is_extra_time = pd.notna(match_id) and str(int(match_id)) in extra_time_matches
+                decided_by = "extra_time" if is_extra_time else "regulation"
+            else:
+                # Level after (extra) time: a shootout decides it, if there was one.
+                home_pens = shootout_goals.get(_team_key(match_id, match.get("home_team_id")))
+                away_pens = shootout_goals.get(_team_key(match_id, match.get("away_team_id")))
+                if home_pens is not None or away_pens is not None:
+                    penalty_home_score = int(home_pens or 0)
+                    penalty_away_score = int(away_pens or 0)
+                    if penalty_home_score != penalty_away_score:
+                        winner_name = (
+                            match.get("home_team") if penalty_home_score > penalty_away_score else match.get("away_team")
+                        )
+                        decided_by = "penalties"
 
         home_xg, home_shots = _team_shot_stats(match_id, match.get("home_team_id"))
         away_xg, away_shots = _team_shot_stats(match_id, match.get("away_team_id"))
@@ -632,8 +730,8 @@ def build_match_rows(
                 "away_team_name": match.get("away_team"),
                 "home_score": home_score,
                 "away_score": away_score,
-                "penalty_home_score": None,
-                "penalty_away_score": None,
+                "penalty_home_score": penalty_home_score,
+                "penalty_away_score": penalty_away_score,
                 "winner_name": winner_name,
                 "decided_by": decided_by,
                 "home_xg": home_xg,
@@ -973,6 +1071,12 @@ def build_players_agg_rows(
     if not match_player_rows:
         return []
     frame = pd.DataFrame(match_player_rows)
+    # Squad members who never took the pitch (unused substitutes) are in the lineup with 0 minutes;
+    # aggregated as-is they showed up as "4 jogos, 0 min, 0 gols" with a full-looking profile and
+    # polluted the player lists/filters. A player with no minutes in the edition is not a player row.
+    frame = frame[pd.to_numeric(frame["minutes_played"], errors="coerce").fillna(0) > 0]
+    if frame.empty:
+        return []
     # StatsBomb's lineup data carries a common/nickname (e.g. "Carlos Gruezo")
     # alongside the full legal name (e.g. "Carlos Armando Gruezo Arboleda") —
     # captured per-match in `stats.player_nickname` (see build_match_player_rows
@@ -1222,6 +1326,8 @@ def build_edition_summary_row(
     xg = sum((m.get("home_xg") or 0.0) + (m.get("away_xg") or 0.0) for m in match_rows)
     teams = {m.get("home_team_id") for m in match_rows} | {m.get("away_team_id") for m in match_rows}
     players = {row.get("player_id") for row in match_player_rows}
+    # Shootout kicks (period 5) are stored as match_shots rows but are not shots of the match.
+    play_shots = sum(1 for row in match_shot_rows if (row.get("payload") or {}).get("period") != SHOOTOUT_PERIOD)
     return [
         {
             "edition_year": edition_year,
@@ -1230,7 +1336,7 @@ def build_edition_summary_row(
             "teams": len(teams - {None}),
             "players": len(players - {None}),
             "goals": int(goals),
-            "shots": len(match_shot_rows),
+            "shots": play_shots,
             "xg": round(xg, 3),
             "summary": {
                 "source": "statsbomb",
@@ -1246,12 +1352,28 @@ def build_edition_summary_row(
 def build_gold_substrate(edition_year: int) -> GoldServingBuild:
     matches = _read_silver(edition_year, "matches")
     lineups = _read_silver(edition_year, "lineups")
-    events = _read_silver(edition_year, "events")
-    shots = _read_silver(edition_year, "shots")
+    events_all = _read_silver(edition_year, "events")
+    shots_all = _read_silver(edition_year, "shots")
 
-    match_rows = build_match_rows(edition_year, matches, events, shots)
+    # The penalty shootout (period 5) is not match play: left in, its kicks became
+    # goals/shots/xG (Messi 9 goals in 2022 instead of 7), its events stretched
+    # "minutes played" past the end of extra time, and the match showed as a draw
+    # with no winner. Everything below runs on match play only; the shootout is
+    # summarised into penalty_*_score/winner and its kicks survive solely as
+    # `match_shots` rows (payload.period == 5) for the penalty diagram.
+    events, _ = _split_shootout(events_all)
+    shots, shootout_shots = _split_shootout(shots_all)
+
+    match_rows = build_match_rows(
+        edition_year,
+        matches,
+        events,
+        shots,
+        shootout_goals=_shootout_goals(shootout_shots),
+        extra_time_matches=_extra_time_match_ids(events),
+    )
     match_player_rows = build_match_player_rows(edition_year, matches, lineups, events, shots)
-    match_shot_rows = build_match_shot_rows(edition_year, shots)
+    match_shot_rows = build_match_shot_rows(edition_year, shots_all)
     match_event_rows = build_match_event_rows(edition_year, events)
     teams_agg_rows = build_teams_agg_rows(edition_year, match_rows)
 

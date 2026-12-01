@@ -276,6 +276,15 @@ class DataService:
             frame["goals"] = frame["goals_for"]
         return frame
 
+    @staticmethod
+    def _split_shootout_shots(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """(match play, penalty shootout) halves of a shots frame — the shootout is
+        StatsBomb `period` 5 (see src/statsbomb/serving.py::SHOOTOUT_PERIOD)."""
+        if frame.empty or "period" not in frame.columns:
+            return frame, frame.iloc[0:0]
+        in_shootout = pd.to_numeric(frame["period"], errors="coerce").eq(5)
+        return frame[~in_shootout], frame[in_shootout]
+
     def _gold_shots_frame(self, year: int) -> pd.DataFrame:
         """`gold.match_shots` doesn't carry match-level context (date, stage,
         opponent, score) — the legacy shot-map rendering path expects those
@@ -524,6 +533,38 @@ class DataService:
             rounds.append({"id": stage_id, "name": stage_label, "matches": round_matches})
         return rounds
 
+    def _advancing_best_thirds(
+        self, groups: pd.DataFrame, fixtures: pd.DataFrame, stage_column: str | None
+    ) -> list[dict[str, Any]]:
+        """Third-placed teams of a finished group stage, qualifiers first, when the format lets some
+        thirds through (2019: 4 of 6 reached the round of 16). Derived from the data — a third that
+        appears in a knockout fixture advanced — so no slot count is hardcoded. Formats where only
+        the top two advance (2018/2022/2023) get an empty list, as before."""
+        needed = {"group_name", "position", "team_name"}
+        if groups.empty or fixtures.empty or stage_column is None or not needed.issubset(groups.columns):
+            return []
+        thirds = groups[pd.to_numeric(groups["position"], errors="coerce").eq(3)].copy()
+        knockout = fixtures[~fixtures[stage_column].astype(str).eq("Group Stage")]
+        if thirds.empty or knockout.empty:
+            return []
+        reached = set(knockout.get("home_team", pd.Series(dtype=object)).dropna()) | set(
+            knockout.get("away_team", pd.Series(dtype=object)).dropna()
+        )
+        thirds["advanced"] = thirds["team_name"].isin(reached)
+        if not thirds["advanced"].any():
+            return []
+        for column in ("points", "goal_difference", "goals_for"):
+            thirds[column] = pd.to_numeric(thirds.get(column), errors="coerce").fillna(0)
+        thirds = thirds.sort_values(
+            ["advanced", "points", "goal_difference", "goals_for"], ascending=False, kind="stable"
+        )
+        rows = self._records(thirds.drop(columns=["advanced"]))
+        advanced = thirds["advanced"].tolist()
+        for rank, (row, did_advance) in enumerate(zip(rows, advanced), start=1):
+            row["rank"] = rank
+            row["status"] = "Classificado" if did_advance else "Eliminado"
+        return rows
+
     def _knockout_summary(self, matches: pd.DataFrame) -> dict[str, Any]:
         rounds = self._knockout_rounds(matches)
         return {"rounds": rounds} if rounds else {}
@@ -744,6 +785,7 @@ class DataService:
                     }
                 )
         available = bool(grouped) or not fixtures.empty
+        best_thirds = self._advancing_best_thirds(groups, fixtures, stage_column)
         # Historical StatsBomb editions (2019/2022/2023) are fully played out —
         # unlike 2026's own rich payload, this generic path has no live/partial
         # state to track, so the knockout bracket and "group stage complete"
@@ -753,7 +795,10 @@ class DataService:
             "available": available,
             "groups": grouped,
             "group_stage_complete": available,
-            "best_thirds": [],
+            "best_thirds": best_thirds,
+            # How many thirds advanced (2019: 4 of 6) — derived from who reached the knockout,
+            # not a fixed number, so the UI never hardcodes "8 melhores" (that is 2026's format).
+            "best_third_slots": sum(1 for row in best_thirds if row.get("status") == "Classificado"),
             "knockout": self._competition_knockout(fixtures),
             "fixtures": self._records(fixtures),
             "notice": None if available else "Estrutura da competição ausente.",
@@ -1017,6 +1062,11 @@ class DataService:
                 "notice": "Finalizações granulares ausentes para esta edição.",
             }
 
+        # Penalty-shootout kicks (StatsBomb period 5) are not shots/goals/xG of the
+        # match: every aggregate below (leaders, breakdowns, xG flow, summary) runs
+        # on match play only. The kicks are still exposed, separately, as
+        # `shootout_shots` so the penalty diagram can draw them.
+        frame, shootout_frame = self._split_shootout_shots(frame)
         numeric_xg = pd.to_numeric(
             frame.get("statsbomb_xg", pd.Series(dtype=float)),
             errors="coerce",
@@ -1163,6 +1213,9 @@ class DataService:
             },
             "shot_map": self._records(frame[map_columns])
             if map_columns
+            else [],
+            "shootout_shots": self._records(shootout_frame[map_columns])
+            if map_columns and not shootout_frame.empty
             else [],
             "player_leaders": player_leaders,
             "team_summary": team_summary,
@@ -1432,6 +1485,11 @@ class DataService:
         shots_payload = self.shots(year)
         shot_map = [shot for shot in shots_payload.get("shot_map", []) if str(shot.get("match_id")) == str(match_id)]
         xg_flow = [item for item in shots_payload.get("xg_flow", []) if str(item.get("match_id")) == str(match_id)]
+        shootout_shots = [
+            shot for shot in shots_payload.get("shootout_shots", []) if str(shot.get("match_id")) == str(match_id)
+        ]
+        # A shootout only happens after extra time; a match decided in extra time is the other case.
+        match["went_to_extra_time"] = match.get("decided_by") in ("extra_time", "penalties")
         # matchMoments() synthesizes a goal timeline from match.goals when no
         # discrete event log exists (see reconciledMatchEvents in app.js).
         match["goals"] = [
@@ -1498,6 +1556,7 @@ class DataService:
             "match": match,
             "players": players,
             "shot_map": shot_map,
+            "shootout_shots": shootout_shots,
             "xg_flow": xg_flow,
             "lineups": {},
             "events": [],

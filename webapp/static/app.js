@@ -654,8 +654,33 @@
     return kit?.display_hex || kit?.hex || teamColor(name, fallbackIndex);
   }
 
+  function hexToRgb(hex) {
+    const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex || "").trim());
+    if (!match) return null;
+    const digits = match[1].length === 3 ? [...match[1]].map(ch => ch + ch).join("") : match[1];
+    return [0, 2, 4].map(index => parseInt(digits.slice(index, index + 2), 16));
+  }
+  // Same colour for both teams makes every shot/xG chart unreadable; so does a pair that only
+  // differs in the red-green axis for deuteranopic viewers. Compare plain and deuteranopia-simulated RGB.
+  function colorsTooSimilar(first, second) {
+    const a = hexToRgb(first), b = hexToRgb(second);
+    if (!a || !b) return false;
+    const distance = (x, y) => Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+    const deuteranopia = ([r, g, bl]) => [
+      0.367322 * r + 0.860646 * g - 0.227968 * bl,
+      0.280085 * r + 0.672501 * g + 0.047413 * bl,
+      -0.01182 * r + 0.04294 * g + 0.968881 * bl,
+    ];
+    return distance(a, b) < 100 || distance(deuteranopia(a), deuteranopia(b)) < 70;
+  }
+  const AWAY_COLOR_FALLBACKS = ["#66ffd7", "#ff9f1c", "#2167ff", "#c8ff1d", "#ff3c1f", "#ffffff"];
   function matchPalette(home, away, kits = null) {
-    return `--home-color:${kitColor(kits, home, 0)};--away-color:${kitColor(kits, away, 1)};`;
+    const homeColor = kitColor(kits, home, 0);
+    let awayColor = kitColor(kits, away, 1);
+    if (colorsTooSimilar(homeColor, awayColor)) {
+      awayColor = AWAY_COLOR_FALLBACKS.find(color => !colorsTooSimilar(homeColor, color)) || awayColor;
+    }
+    return `--home-color:${homeColor};--away-color:${awayColor};`;
   }
 
   function formatMatchDate(value) {
@@ -1540,6 +1565,11 @@
     return node("div", {}, [tabs, content]);
   }
 
+  // Penalties of a match = the in-play ones inside `shot_map` + the shootout kicks, which the
+  // API keeps OUT of `shot_map` (they are not shots/goals/xG of the match) in `shootout_shots`.
+  const matchPenaltyShots = data => [...(data.shot_map || []), ...(data.shootout_shots || [])];
+  const isShootoutKick = shot => number(shot?.period) === 5;
+
   function penaltyGoalDiagram(shots, match) {
     const penalties = (shots || []).filter(shot => shot.is_penalty && number(shot.shot_end_y) !== null);
     if (!penalties.length) return emptyState("Sem pênaltis", "Não houve cobranças de pênalti (em jogo ou na disputa) nesta partida.");
@@ -1571,7 +1601,7 @@
       const cz = scaleZ(Math.max(0, number(shot.shot_end_z) || 0));
       const goal = Boolean(shot.is_goal) || String(shot.shot_outcome).toLowerCase() === "goal";
       const outcome = SHOT_OUTCOME_LABELS[String(shot.shot_outcome || "").toLowerCase()] || (goal ? "Gol" : "Não converteu");
-      const tooltip = `${shot.player_name || "Jogador"} · ${displayTeamName(shot.team_name)} · ${formatValue(shot.minute)}' · ${outcome}`;
+      const tooltip = `${shot.player_name || "Jogador"} · ${displayTeamName(shot.team_name)} · ${isShootoutKick(shot) ? "disputa de pênaltis" : `${formatValue(shot.minute)}'`} · ${outcome}`;
       const point = svgNode("circle", {
         cx: cy, cy: cz, r: 8, class: `penalty-point${goal ? " is-goal" : " is-miss"}`,
         tabindex: "0", "aria-label": tooltip,
@@ -1579,7 +1609,11 @@
       svg.append(attachChartTooltip(point, tooltip));
     });
     const converted = penalties.filter(shot => Boolean(shot.is_goal) || String(shot.shot_outcome).toLowerCase() === "goal").length;
+    const shootoutScore = match && metricAvailable(match.penalty_home_score) && metricAvailable(match.penalty_away_score)
+      ? `${displayTeamName(match.home_team)} ${formatValue(match.penalty_home_score)}–${formatValue(match.penalty_away_score)} ${displayTeamName(match.away_team)} na disputa por pênaltis`
+      : null;
     return node("div", { class: "penalty-diagram-wrap" }, [
+      shootoutScore ? node("p", { class: "penalty-map-score", text: shootoutScore }) : null,
       svg,
       node("div", { class: "chart-legend" }, [
         node("span", {}, [node("i", { class: "legend-dot is-goal-dot" }), "Gol"]),
@@ -1892,8 +1926,10 @@
     ]);
   }
 
-  function emptyState(title = "Ainda não há dados para esta visão", detail = "Esta informação ainda não está disponível para o recorte selecionado.") {
-    return node("section", { class: "state-card" }, [node("p", { class: "eyebrow", text: "Em breve" }), node("h2", { text: title }), node("p", { text: detail })]);
+  // The default eyebrow is neutral: "Em breve" promised data that, for finished editions or metrics a
+  // source never had, will never arrive. Pass "Em breve" explicitly only for something really coming.
+  function emptyState(title = "Ainda não há dados para esta visão", detail = "Esta informação ainda não está disponível para o recorte selecionado.", eyebrow = "Indisponível") {
+    return node("section", { class: "state-card" }, [node("p", { class: "eyebrow", text: eyebrow }), node("h2", { text: title }), node("p", { text: detail })]);
   }
 
   function dashboardShell(title, description, data) {
@@ -1907,6 +1943,7 @@
   function renderOverview(data) {
     state.overviewData = data;
     const fragment = document.createDocumentFragment();
+    fragment.append(node("h1", { class: "sr-only", text: `Copa do Mundo ${state.year} — início` }));
     const message = first(data, ["notice", "message", "coverage_message", "warning"]);
     if (message && !technicalTextPattern.test(message)) fragment.append(node("aside", { class: "notice", text: message }));
     const summary = homeSummaryStrip(data.summary || {});
@@ -4595,7 +4632,9 @@
   }
 
   function matchCenterHero(match) {
+    const home = displayTeamName(match?.home_team), away = displayTeamName(match?.away_team);
     return node("header", { class: "match-center-hero" }, [
+      node("h1", { class: "sr-only", text: `${home} x ${away} — Copa do Mundo ${state.year}` }),
       scoreCard(match, { hero: true }),
     ]);
   }
@@ -5211,7 +5250,7 @@
     if ((data.action_events || []).some(event => event.event_type === "Pass" && event.progressive)) {
       modes.push({ id: "passes", label: "Passes progressivos" });
     }
-    if ((data.shot_map || []).some(shot => shot.is_penalty)) modes.push({ id: "penalties", label: "Pênaltis" });
+    if (matchPenaltyShots(data).some(shot => shot.is_penalty)) modes.push({ id: "penalties", label: "Pênaltis" });
     if (!modes.length) return emptyState("Mapa indisponível", "Não há coordenadas suficientes para esta partida.");
     let active = modes[0].id;
     const content = node("div", {});
@@ -5224,7 +5263,7 @@
       });
       const panel = active === "shots" ? interactiveShotMap(data.shot_map, kits)
         : active === "passes" ? interactivePassMap(data.action_events, match, kits)
-        : penaltyGoalDiagram(data.shot_map, match);
+        : penaltyGoalDiagram(matchPenaltyShots(data), match);
       content.replaceChildren(panel);
     };
     tabs.replaceChildren(...modes.map(mode => node("button", {
@@ -6217,8 +6256,8 @@
       const hasPressures = (data.action_events || []).some(event => event.event_type === "Pressure" && number(event.x) !== null && number(event.y) !== null);
       fragment.append(section("Mapa de pressão", null, pressureMapImage(data.year, match.match_id, hasPressures), "wide-chart", "match-pressure-map"));
       fragment.append(section("Gráficos de dicionário", null, dictionaryChartsPanel(data, match), "wide-chart", "match-dictionary-charts"));
-    } else if ((data.shot_map || []).some(shot => shot.is_penalty)) {
-      fragment.append(section("Pênaltis", null, penaltyGoalDiagram(data.shot_map, match), "", "match-penalties"));
+    } else if (matchPenaltyShots(data).some(shot => shot.is_penalty)) {
+      fragment.append(section("Pênaltis", null, penaltyGoalDiagram(matchPenaltyShots(data), match), "", "match-penalties"));
     }
     fragment.append(section("Jogadores da partida", null, playerExplorer(data.players || [], data.action_events || []), "wide-chart", "match-players"));
     if (!isStatsBombGeneric) {
@@ -6541,12 +6580,22 @@
     return "competition-row-out";
   }
 
+  // Slots for best thirds: the 2026 format has 8 (of 12); other editions report their own
+  // `best_third_slots` (2019: 4 of 6) — never assume 8.
+  function bestThirdSlots() {
+    return number(state.competitionData?.best_third_slots) || 8;
+  }
+  function firstKnockoutRoundLabel() {
+    if (state.year === DEFAULT_YEAR) return "Fase de 32";
+    return state.competitionData?.knockout?.rounds?.[0]?.name || "mata-mata";
+  }
+
   function competitionGroupStatus(team, position) {
     if (!state.competitionData?.group_stage_complete) {
       return team.classification_status || (position === 3 ? "Possível vaga" : "Fora agora");
     }
     if (position <= 2) return "Classificado";
-    const qualifiedThirds = new Set((state.competitionData.best_thirds || []).slice(0, 8).map(item => item.team_id));
+    const qualifiedThirds = new Set((state.competitionData.best_thirds || []).slice(0, bestThirdSlots()).map(item => item.team_id));
     if (position === 3 && qualifiedThirds.has(team.team_id)) return "Classificado como melhor terceiro";
     return "Eliminado";
   }
@@ -6722,10 +6771,11 @@
       node("thead", {}, node("tr", {}, headers.map(header => node("th", { text: header, scope: "col" })))),
       node("tbody", {}, rows.map(team => {
         const rank = number(team.rank) || 0;
+        const slots = bestThirdSlots();
         const status = team.status || (state.competitionData?.group_stage_complete
-          ? rank <= 8 ? "Classificado" : "Eliminado"
-          : rank <= 7 ? "Dentro no momento" : rank === 8 ? "Última vaga" : "Fora agora");
-        const className = rank <= 7 ? "competition-row-qualified" : rank === 8 ? "competition-row-third" : "competition-row-out";
+          ? rank <= slots ? "Classificado" : "Eliminado"
+          : rank < slots ? "Dentro no momento" : rank === slots ? "Última vaga" : "Fora agora");
+        const className = rank < slots ? "competition-row-qualified" : rank === slots ? "competition-row-third" : "competition-row-out";
         return node("tr", { class: className }, [
           node("td", { class: "competition-position", text: `${rank}º` }),
           node("td", {}, team.group_name ? groupTag(team.group_name) : node("span", { text: "—" })),
@@ -6743,7 +6793,7 @@
   function bestThirdsExperience(rows) {
     return node("div", { class: "best-thirds-experience" }, [
       node("div", { class: "best-thirds-context" }, [
-        node("p", { text: "As 8 melhores seleções em 3º lugar avançam para a Fase de 32." }),
+        node("p", { text: `As ${bestThirdSlots()} melhores seleções em 3º lugar avançam para ${state.year === DEFAULT_YEAR ? "a" : "as"} ${firstKnockoutRoundLabel()}.` }),
         node("p", { text: "Critério exibido: pontos, saldo de gols e gols pró." }),
         node("small", { text: "Critérios adicionais podem depender de regras oficiais não exibidas aqui." }),
       ]),
@@ -6909,10 +6959,10 @@
       // vagas diretas de mata-mata (2026, 12 grupos) — os outros (8 grupos
       // de 4, top-2 preenche exatamente as oitavas) nunca tiveram esse
       // mecanismo, então a aba nem aparece pra eles.
-      ...(state.year === DEFAULT_YEAR ? [{ view: "thirds", text: "Melhores terceiros" }] : []),
+      ...(state.year === DEFAULT_YEAR || data.best_thirds?.length ? [{ view: "thirds", text: "Melhores terceiros" }] : []),
       { view: "knockout", text: "Mata-mata" },
     ];
-    if (state.year === DEFAULT_YEAR) {
+    if (state.year === DEFAULT_YEAR || data.best_thirds?.length) {
       views.thirds = node("div", { class: "competition-view", "data-view": "thirds", hidden: true });
     }
     const tabs = tabDefs.map((def, index) => node("button", {
@@ -6947,14 +6997,14 @@
         node("button", { type: "button", text: `Grupo ${group.name}`, onclick: () => document.getElementById(`grupo-${group.name}`)?.scrollIntoView({ behavior: "smooth", block: "start" }) })));
       const digest = node("p", { class: "groups-digest", text: data.group_stage_complete
         ? "Fase de grupos encerrada — classificação mantida como consulta histórica. Os classificados seguem no Mata-mata."
-        : "Classificação em disputa: os dois primeiros de cada grupo e os 8 melhores terceiros avançam." });
+        : `Classificação em disputa: os dois primeiros de cada grupo e os ${bestThirdSlots()} melhores terceiros avançam.` });
       groupsView.append(section("Fase de grupos", `${data.groups.length} grupos`, node("div", {}, [digest, jump, node("div", { class: "competition-groups-grid" }, rows)])));
     } else {
       groupsView.append(emptyState("Grupos ainda não disponíveis", "A classificação aparecerá assim que os grupos forem definidos."));
     }
     if (views.thirds) {
       if (data.best_thirds?.length) {
-        views.thirds.append(section("Melhores terceiros", "8 seleções avançam", bestThirdsExperience(data.best_thirds), "best-thirds-section"));
+        views.thirds.append(section("Melhores terceiros", `${bestThirdSlots()} seleções avançam`, bestThirdsExperience(data.best_thirds), "best-thirds-section"));
       } else {
         views.thirds.append(emptyState("Melhores terceiros ainda não disponíveis", "A classificação das terceiras colocadas aparecerá com o avanço dos grupos."));
       }
@@ -7705,7 +7755,23 @@
     els.view.replaceChildren(fragment);
   }
 
+  function renderMatchNotFound() {
+    const card = node("section", { class: "state-card", "aria-labelledby": "match-not-found-title" }, [
+      node("p", { class: "eyebrow", text: "Partida não encontrada" }),
+      node("h2", { id: "match-not-found-title", text: `Não encontramos esta partida na Copa de ${state.year}` }),
+      node("p", { text: "O link pode estar incorreto, ou a partida não faz parte desta edição." }),
+      node("p", {}, node("a", { href: routePath(state.year, "matches"), text: `Ver todas as partidas de ${state.year}` })),
+    ]);
+    els.view.replaceChildren(card);
+  }
+
   function renderDetail(data, page) {
+    // Unknown match id: the API answers 200 with `available:false` and no match object. Without this
+    // guard the page drew the whole match-center shell with "MANDANTE × VISITANTE" and 6 "em breve" cards.
+    if (page === "matches" && data?.available === false && !(data.match && Object.keys(data.match).length) && !data.prognosis) {
+      renderMatchNotFound();
+      return;
+    }
     if (page === "matches") renderTheStatsApiMatch(data);
     else if (page === "players") renderPlayerDetail(data);
     else if (page === "teams") renderTeamDetail(data);
@@ -7836,7 +7902,7 @@
         node("a", { href: `/${year}`, text: women ? `${year} · Copa Feminina` : year }),
       ]);
     });
-    const card = node("section", { class: "state-card edition-unavailable", "aria-labelledby": "edition-unavailable-title" }, [
+    const card = node("section", { class: "state-card edition-unavailable", role: "status", "aria-labelledby": "edition-unavailable-title" }, [
       node("p", { class: "eyebrow", text: "Edição não disponível" }),
       node("h2", {
         id: "edition-unavailable-title",
@@ -7869,6 +7935,7 @@
     window.umami?.track?.((props) => ({ ...props, url: state.pathname }));
     state.controller?.abort();
     state.controller = new AbortController();
+    const navigationController = state.controller;
     state.year = route.year;
     state.page = route.page;
     state.detailId = route.detailId;
@@ -7921,8 +7988,24 @@
     } catch (error) {
       renderError(error);
     } finally {
-      els.view.setAttribute("aria-busy", "false");
+      // A navigation superseded by a newer one must not declare the view "not busy" (or move focus):
+      // the skeleton of the newer route is still on screen (a11y audit 2026-11-30, WCAG 4.1.3).
+      if (state.controller === navigationController) {
+        els.view.setAttribute("aria-busy", "false");
+        moveFocusToContent();
+      }
     }
+  }
+
+  // Route changes rebuild the nav and the view, so a keyboard/screen-reader user's focus fell back to
+  // <body> (WCAG 2.4.3). Park it on <main> (tabindex=-1, also the skip-link target) — but only when focus
+  // was lost, never stealing it from a control the user is still using, and not on the very first load.
+  let firstRouteRendered = false;
+  function moveFocusToContent() {
+    const main = document.getElementById("content");
+    const lost = !document.activeElement || document.activeElement === document.body || !document.body.contains(document.activeElement);
+    if (firstRouteRendered && main && lost) main.focus({ preventScroll: true });
+    firstRouteRendered = true;
   }
 
   els.select.addEventListener("change", event => {

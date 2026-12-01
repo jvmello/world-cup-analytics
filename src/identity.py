@@ -322,6 +322,28 @@ def _load_official_schedule(cur: Any, schedule_csv: Path | str) -> None:
     )
 
 
+def _venue_date_candidates(
+    schedule: list[tuple[Any, ...]], claimed: set[int], venue: str, local_date: Any
+) -> list[int]:
+    """Official match numbers at `venue` within +/-1 day of `local_date` (the tolerance absorbs the
+    UTC/local calendar-day boundary). When more than one qualifies — two matches at the same stadium
+    on consecutive days, e.g. the 2019 semi-finals at Groupama Stadium (2 and 3 July) — the exact
+    date breaks the tie instead of leaving both unresolved."""
+    near = [
+        (number, sched_date)
+        for number, sched_date, sched_venue, _stage, _a, _b in schedule
+        if number not in claimed
+        and sched_date is not None
+        and (sched_venue or "").strip().casefold() == venue
+        and abs((sched_date - local_date).days) <= 1
+    ]
+    if len(near) > 1:
+        exact = [number for number, sched_date in near if sched_date == local_date]
+        if len(exact) == 1:
+            return exact
+    return [number for number, _sched_date in near]
+
+
 def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]) -> dict[str, str]:
     """Join each match's (venue, local date) against core.official_schedule
     — validated as a unique key across the 104 official 2026 matches (see
@@ -397,14 +419,7 @@ def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]
         venue = (row.get("venue_name") or "").strip().casefold()
         local_date = _parse_utc_date(row.get("match_date"))
         candidates = (
-            [
-                number
-                for number, sched_date, sched_venue, _stage, _a, _b in schedule
-                if number not in claimed
-                and sched_date is not None
-                and (sched_venue or "").strip().casefold() == venue
-                and abs((sched_date - local_date).days) <= 1
-            ]
+            _venue_date_candidates(schedule, claimed, venue, local_date)
             if venue and local_date is not None
             else []
         )

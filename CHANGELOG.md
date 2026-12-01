@@ -165,6 +165,50 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   pulando partidas que já têm `match_key` de um build anterior antes de
   entrar em qualquer busca de candidato.
 
+### Corrigido (auditoria UI/UX de 2026-11-30 — Fase 1; requer rebuild do gold das edições StatsBomb)
+- **Disputa de pênaltis contada como jogo (StatsBomb, todas as edições)**: os chutes da
+  disputa (`period` 5) entravam em gols, chutes, xG, xG flow, momentum e no gráfico de
+  "mapa interativo" (a final de 2022, 3×3, mostrava "12 gols"; Messi tinha 9 gols em vez de 7),
+  os eventos da disputa esticavam os "minutos jogados" além da prorrogação e o jogo ficava sem
+  vencedor (Argentina 3–3 França aparecia como empate). `src/statsbomb/serving.py` agora roda
+  tudo sobre o tempo de jogo, calcula `penalty_home_score`/`penalty_away_score`/`winner_name` e
+  `decided_by` (`regulation`/`extra_time`/`penalties`, mesmo contrato do 2026) e guarda as
+  cobranças só como linhas de `match_shots` (`payload.period == 5`). A API devolve `shootout_shots`
+  e `went_to_extra_time` no detalhe da partida; o modo "Pênaltis" desenha tempo de jogo + disputa
+  e mostra o placar da disputa. Sem DDL (o `period` já viajava no `payload`).
+- "NaN" como texto na UI ("Posição: NaN", "Árbitro | NaN"): valores ausentes do pandas
+  (`float('nan')`/`pd.NA`/`NaT`) eram gravados como a string `'NaN'` nas colunas TEXT do gold
+  (`src/gold_schema.py::_pg_value` agora grava NULL).
+- Jogadores que nunca entraram em campo (reservas não utilizados) apareciam como "4 jogos,
+  0 min, 0 gols" com perfil completo e em todas as listas: `build_players_agg_rows` só agrega
+  quem tem minutos, e "jogos" passa a contar partidas em que o jogador realmente jogou.
+- Melhores terceiros de 2019: Nigéria, China, Brasil e Camarões apareciam como "Eliminado" apesar
+  de terem jogado as oitavas (`best_thirds` vazio e "8 melhores" fixo no front). O backend deriva
+  os terceiros que chegaram ao mata-mata (`best_thirds`, `best_third_slots`); o front usa o número
+  de vagas do payload (2026 continua com 8).
+- Duas semifinais de 2019 sem `match_key` (jogos em dias seguidos no mesmo estádio ficavam
+  ambíguos com a tolerância de ±1 dia): o dia exato desempata (`identity._venue_date_candidates`).
+- Partida inexistente (`/2022/matches/999999`) desenhava a casca "MANDANTE × VISITANTE" com cartões
+  "em breve": agora mostra "Partida não encontrada" com link para a lista. O eyebrow padrão dos
+  estados vazios deixou de ser "Em breve" (prometia dado que nunca virá) e virou "Indisponível".
+- Contraste/legibilidade: placar do hero ilegível nas edições com pill clara (1,7–2,3:1);
+  rótulos "NN' Gol" do xG flow pretos sobre fundo escuro; `.bar-rank`/posição com texto sobre o
+  destaque; accent da 2019 (4,3:1); bolinhas de legenda mandante/visitante cinzas fora do 2026;
+  mandante e visitante com a mesma cor (ou indistinguíveis em deuteranopia) em ~13% das
+  partidas StatsBomb (`matchPalette` troca a cor do visitante); transbordo horizontal a 390 px
+  (selo "Copa do Mundo Feminina", painéis de seleções); mapa de chutes do 2026 no mobile
+  (metade ficava fora da tela).
+- Acessibilidade: `<h1>` oculto no Início e no detalhe da partida; o foco vai para `<main>` após
+  trocar de rota (caía no `<body>`); `aria-busy` não é mais liberado por uma navegação já
+  substituída; a tela "Edição não disponível" é `role="status"`.
+
+### Adicionado
+- Calendário oficial da 2018 (`docs/world_cup_2018_official_schedule.csv`, 64 jogos) e tabela
+  de grupos da 2018 (a StatsBomb só preenche 6 dos 48 jogos de grupo; os 8 grupos foram conferidos
+  contra os componentes do grafo de jogos). **Pendente de conferência**: os 16 jogos com o mesmo
+  horário de início (últimas rodadas dos grupos) estão ordenados por `match_id` da StatsBomb, ainda
+  não cruzados com a numeração oficial da FIFA.
+
 ### Corrigido
 - Resolução de internal id cross-source (`resolve_match_ref`,
   `resolve_internal_ref`, `identity_for` em `webapp/gold_payloads.py`) tinha

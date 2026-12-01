@@ -617,7 +617,7 @@ def test_standings_only_count_group_stage_matches() -> None:
 
 
 def test_official_schedule_csvs_are_well_formed() -> None:
-    expected_counts = {2019: 52, 2022: 64, 2023: 64}
+    expected_counts = {2018: 64, 2019: 52, 2022: 64, 2023: 64}
     for year, count in expected_counts.items():
         path = Path(f"docs/world_cup_{year}_official_schedule.csv")
         assert path.exists(), f"missing {path}"
@@ -631,3 +631,30 @@ def test_official_schedule_csvs_are_well_formed() -> None:
             assert row["date"]
         numbers = sorted(int(row["match_number"]) for row in rows)
         assert numbers == list(range(1, count + 1))
+
+
+def test_players_agg_drops_squad_members_who_never_played() -> None:
+    # Regression (UI audit 2026-11-30): unused substitutes sit in the lineup with 0 minutes and
+    # showed up as "4 jogos, 0 min, 0 gols" with a full-looking profile and in every player list.
+    def row(player_id: str, name: str, match_id: str, minutes: float) -> dict:
+        return {
+            "match_id": match_id, "player_id": player_id, "team_id": "1", "team_name": "Japan",
+            "player_name": name, "position": "Goalkeeper", "minutes_played": minutes,
+            "goals": 0, "assists": 0, "xg": 0.0, "shots": 0, "stats": {},
+        }
+
+    rows = serving.build_players_agg_rows(
+        2022,
+        [
+            row("1", "Starter", "10", 90.0), row("1", "Starter", "11", 90.0),
+            row("2", "Bench Warmer", "10", 0.0), row("2", "Bench Warmer", "11", 0.0),
+            row("3", "Late Sub", "10", 0.0), row("3", "Late Sub", "11", 12.0),
+        ],
+    )
+
+    by_name = {r["player_name"]: r for r in rows}
+    assert set(by_name) == {"Starter", "Late Sub"}  # the unused sub is gone
+    # "games" counts matches actually played: on the bench for match 10, 12 minutes in match 11 -> 1 game
+    assert by_name["Late Sub"]["games"] == 1 and by_name["Late Sub"]["minutes_played"] == 12.0
+    assert by_name["Starter"]["games"] == 2
+    assert serving.build_players_agg_rows(2022, [row("2", "Bench Warmer", "10", 0.0)]) == []

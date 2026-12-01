@@ -73,3 +73,32 @@ def test_upsert_candidate_orders_ids_so_player_a_is_always_the_smaller() -> None
     assert params[1] == 500
     assert params[2] == 0.91
     assert params[3] == "nome completo"
+
+
+def test_venue_date_candidates_prefers_the_exact_day_for_back_to_back_matches_at_one_stadium() -> None:
+    # Regression (UI audit 2026-11-30): the 2019 semi-finals were played at Groupama Stadium on 2 and
+    # 3 July. With a +/-1 day tolerance each match saw BOTH schedule rows, stayed ambiguous and kept
+    # its raw provider id in the URL (/2019/matches/69258) instead of the official number.
+    from datetime import date
+
+    from identity import _venue_date_candidates
+
+    schedule = [
+        (49, date(2019, 7, 2), "Groupama Stadium", "Semi-finals", "England", "United States"),
+        (50, date(2019, 7, 3), "Groupama Stadium", "Semi-finals", "Netherlands", "Sweden"),
+        (51, date(2019, 7, 6), "Groupama Stadium", "3rd Place Final", "England", "Sweden"),
+    ]
+    venue = "groupama stadium"
+
+    assert _venue_date_candidates(schedule, set(), venue, date(2019, 7, 2)) == [49]
+    assert _venue_date_candidates(schedule, set(), venue, date(2019, 7, 3)) == [50]
+    # still tolerant to the UTC/local day shift when there is no competing match
+    assert _venue_date_candidates(schedule, set(), venue, date(2019, 7, 7)) == [51]
+    # an already-claimed number is never offered again
+    assert _venue_date_candidates(schedule, {49}, venue, date(2019, 7, 3)) == [50]
+    # a genuinely ambiguous pair (no exact day) stays ambiguous instead of guessing
+    ambiguous = [
+        (1, date(2020, 1, 1), "Arena", "Group Stage", "A", "B"),
+        (2, date(2020, 1, 3), "Arena", "Group Stage", "C", "D"),
+    ]
+    assert sorted(_venue_date_candidates(ambiguous, set(), "arena", date(2020, 1, 2))) == [1, 2]

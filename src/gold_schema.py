@@ -526,4 +526,10 @@ def _insert_rows(
 def _pg_value(value: Any, extras: Any) -> Any:
     if isinstance(value, (dict, list)):
         return extras.Json(json_safe(value))
+    # A missing pandas value read off a row is `float('nan')` (or pd.NA/NaT). psycopg2 would
+    # write it as the literal string 'NaN' into TEXT columns — that is where "Posição: NaN" and
+    # "Árbitro | NaN" came from in the UI (audit 2026-11-30) — and as a NaN NUMERIC otherwise.
+    # Missing is NULL.
+    if (isinstance(value, float) and value != value) or type(value).__name__ in {"NAType", "NaTType"}:
+        return None
     return value

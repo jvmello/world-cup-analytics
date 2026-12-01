@@ -515,3 +515,118 @@ def test_generic_match_detail_wires_stats_comparison_and_match_story(tmp_path: P
     players_by_id = {player["player_id"]: player for player in payload["players"]}
     assert players_by_id["p1"]["impact_score"] == 62.0
     assert any("Messi" in line for line in payload["match_story"])
+
+
+def test_generic_match_detail_keeps_the_penalty_shootout_out_of_match_play(tmp_path: Path) -> None:
+    # Regression (UI audit 2026-11-30): StatsBomb tags shootout kicks as period 5.
+    # They used to land in shot_map/xg_flow/goals — a 3x3 final showed "12 gols".
+    def shot(shot_id: str, team: str, name: str, minute: int, *, goal: bool, period: int, penalty: bool) -> dict:
+        return {
+            "match_id": "m1", "shot_id": shot_id, "team_name": team, "player_name": name,
+            "minute": minute, "xg": 0.78 if penalty else 0.4, "is_goal": goal, "is_on_target": True,
+            "is_penalty": penalty, "payload": {"period": period, "shot_end_y": 40.0, "shot_end_z": 1.0},
+        }
+
+    substrate = FakeGoldSubstrate({
+        "matches": [
+            {
+                "match_id": "m1", "home_team_name": "Argentina", "away_team_name": "France",
+                "home_score": 3, "away_score": 3, "penalty_home_score": 4, "penalty_away_score": 2,
+                "winner_name": "Argentina", "decided_by": "penalties", "stage": "Final", "group_name": None,
+                "home_xg": 3.2, "away_xg": 2.9, "home_shots": 20, "away_shots": 14,
+            },
+        ],
+        "match_players": [],
+        "match_shots": [
+            shot("g1", "Argentina", "Lionel Messi", 23, goal=True, period=1, penalty=True),
+            shot("g2", "France", "Kylian Mbappé", 80, goal=True, period=2, penalty=True),
+            shot("k1", "Argentina", "Lionel Messi", 121, goal=True, period=5, penalty=True),
+            shot("k2", "France", "Kylian Mbappé", 121, goal=True, period=5, penalty=True),
+        ],
+    })
+    service = DataService(tmp_path, admin_db_path=tmp_path / "admin.db", gold_payload_repository=substrate)
+
+    payload = service.match_detail(2022, "m1")
+
+    assert [s["shot_id"] for s in payload["shot_map"]] == ["g1", "g2"]
+    assert [s["shot_id"] for s in payload["shootout_shots"]] == ["k1", "k2"]
+    assert [g["minute"] for g in payload["match"]["goals"]] == [23, 80]  # no 121' "goals"
+    assert all(item["match_id"] == "m1" for item in payload["xg_flow"])
+    assert len(payload["xg_flow"]) == 2  # the shootout kicks don't feed xG flow
+    match = payload["match"]
+    assert match["went_to_extra_time"] is True
+    assert (match["penalty_home_score"], match["penalty_away_score"]) == (4, 2)
+    assert match["winner_name"] == "Argentina" and match["decided_by"] == "penalties"
+
+    summary = service.shots(2022)["summary"]
+    assert summary["shots"] == 2 and summary["goals"] == 2  # edition totals exclude the shootout
+
+
+def test_competition_derives_best_thirds_from_who_reached_the_knockout(tmp_path: Path) -> None:
+    # Regression (copy audit 2026-11-30): 2019 let 4 of 6 thirds into the round of 16, but
+    # `best_thirds` was always [] and the UI hardcoded "8 melhores" — so Nigeria/China/Brazil/
+    # Cameroon showed "Eliminado" although they played the round of 16.
+    def standing(group: str, position: int, team: str, points: int, gd: int) -> dict:
+        return {
+            "team_id": f"{group}{position}", "team_name": team, "group_name": group, "position": position,
+            "played": 3, "points": points, "goal_difference": gd, "goals_for": 3,
+        }
+
+    def knockout(match_id: str, home: str, away: str) -> dict:
+        return {
+            "match_id": match_id, "home_team_name": home, "away_team_name": away, "home_score": 1,
+            "away_score": 0, "stage": "Round of 16", "group_name": None, "match_date": "2019-06-22",
+        }
+
+    substrate = FakeGoldSubstrate({
+        "standings": [
+            standing("A", 1, "A1", 9, 5), standing("A", 2, "A2", 6, 2), standing("A", 3, "A3", 4, 0), standing("A", 4, "A4", 0, -7),
+            standing("B", 1, "B1", 7, 4), standing("B", 2, "B2", 5, 1), standing("B", 3, "B3", 4, -1), standing("B", 4, "B4", 1, -4),
+            standing("C", 1, "C1", 9, 6), standing("C", 2, "C2", 4, 0), standing("C", 3, "C3", 3, -2), standing("C", 4, "C4", 1, -4),
+        ],
+        # A3 and B3 reach the knockout; C3 does not -> 2 of 3 thirds advanced
+        "matches": [knockout("k1", "A1", "B3"), knockout("k2", "B1", "A3"), knockout("k3", "C1", "C2")],
+    })
+    service = DataService(tmp_path, admin_db_path=tmp_path / "admin.db", gold_payload_repository=substrate)
+
+    payload = service.competition(2019)
+
+    assert payload["best_third_slots"] == 2
+    thirds = payload["best_thirds"]
+    assert [row["team_name"] for row in thirds] == ["A3", "B3", "C3"]  # qualifiers first, by points/GD
+    assert [row["status"] for row in thirds] == ["Classificado", "Classificado", "Eliminado"]
+    assert [row["rank"] for row in thirds] == [1, 2, 3]
+
+
+def test_competition_has_no_best_thirds_when_only_group_winners_and_runners_up_advance(tmp_path: Path) -> None:
+    substrate = FakeGoldSubstrate({
+        "standings": [
+            {"team_id": "1", "team_name": "A1", "group_name": "A", "position": 1, "points": 9},
+            {"team_id": "3", "team_name": "A3", "group_name": "A", "position": 3, "points": 3},
+        ],
+        "matches": [
+            {
+                "match_id": "k1", "home_team_name": "A1", "away_team_name": "Z2", "home_score": 1, "away_score": 0,
+                "stage": "Round of 16", "group_name": None, "match_date": "2022-12-03",
+            },
+        ],
+    })
+    service = DataService(tmp_path, admin_db_path=tmp_path / "admin.db", gold_payload_repository=substrate)
+
+    payload = service.competition(2022)
+
+    assert payload["best_thirds"] == [] and payload["best_third_slots"] == 0
+
+
+def test_pg_value_writes_missing_pandas_values_as_null_not_the_string_nan() -> None:
+    # Regression (UI audit 2026-11-30): `float('nan')` reached TEXT columns as 'NaN' —
+    # "Posição: NaN" for 110-149 players per edition and "Árbitro | NaN" on 16/52 matches in 2019.
+    import pandas as pd
+
+    from gold_schema import _pg_value
+
+    assert _pg_value(float("nan"), None) is None
+    assert _pg_value(pd.NA, None) is None
+    assert _pg_value(pd.NaT, None) is None
+    assert _pg_value(0.0, None) == 0.0 and _pg_value("Centroavante", None) == "Centroavante"
+    assert _pg_value(None, None) is None

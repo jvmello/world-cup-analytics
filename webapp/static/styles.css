@@ -73,7 +73,7 @@ body[data-skin="2018"] .site-header {
   box-shadow: inset 0 -2px 0 rgba(208, 22, 27, .55);
 }
 
-body[data-skin="2019"] { --accent: #3f8f92; --accent-ink: #fff; }
+body[data-skin="2019"] { --accent: #4aa1a5; --accent-ink: #06201f; }
 body[data-skin="2019"] .site-header { background: linear-gradient(180deg, rgba(201, 161, 58, .16), rgba(16, 17, 15, .94)); border-bottom-color: #c9a13a; }
 
 /* 2022 (Catar): paleta real da edição, não só um accent sobre o fundo neutro
@@ -979,6 +979,13 @@ button.knockout-team:focus-visible { color: var(--accent); outline: none; }
 .edition-unavailable-list { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0 0; padding: 0; list-style: none; }
 .edition-unavailable-list a { display: inline-block; min-height: 44px; padding: 12px 16px; border: 1px solid var(--line); color: var(--ink); font-weight: 800; text-decoration: none; }
 .edition-unavailable-list a:hover, .edition-unavailable-list a:focus-visible { border-color: var(--accent); color: var(--accent); }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+#content:focus { outline: none; }
+.penalty-diagram-wrap .penalty-map-score { margin: 0 0 12px; color: var(--accent); font-weight: 800; }
+/* xG-flow goal labels and home/away legend dots for every edition (2026 refines these below). */
+.xg-goal-label { fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; font-size: 9px; font-weight: 900; pointer-events: none; }
+.legend-dot.is-home { background: var(--home-color, var(--accent)); }
+.legend-dot.is-away { background: var(--away-color, var(--muted)); }
 .state-card h2 { font: 700 32px/1 Georgia, serif; }
 .state-card p { color: var(--muted); line-height: 1.6; }
 .state-card button { border: 0; padding: 11px 15px; background: var(--accent); color: var(--accent-ink); cursor: pointer; font-weight: 850; }
@@ -1244,6 +1251,14 @@ body .score-line strong {
   font-size: clamp(22px, 4vw, 42px);
 }
 
+/* The hero score lives in a light pill: its digits take the pill's own foreground, not the page
+   ink (ink on --score-pill-bg measured 1.7–2.3:1 on 2018/2019/2022/2023). Kept above the 2026-only
+   pill rules, which have equal specificity and must still win. */
+body .score-line .score-pill strong,
+body .score-line .score-pill-sep {
+  color: var(--score-pill-fg);
+}
+
 body[data-skin="2026"] .score-pill {
   border: 1px solid rgba(82, 255, 210, .72);
   background: var(--wc26-teal);
@@ -1297,7 +1312,7 @@ body .standing-position,
 body .bar-rank {
   border-radius: 4px;
   background: var(--accent);
-  color: var(--ink);
+  color: var(--accent-ink, var(--ink));
   text-align: center;
 }
 
@@ -6275,8 +6290,8 @@ body.is-match-center[data-skin="2026"] .lineup-unit h4 {
   body.is-match-center[data-skin="2026"] .match-score-card { padding-inline: 12px; }
   body.is-match-center[data-skin="2026"] .match-subnav a { min-width: 126px; }
   body.is-match-center[data-skin="2026"] .comparison-team-legend small { width: 100%; margin-left: 0; }
-  body.is-match-center[data-skin="2026"] .pitch-wrap { overflow-x: auto; place-items: start center; }
-  body.is-match-center[data-skin="2026"] .pitch-wrap > svg { width: 620px; max-width: none; }
+  body.is-match-center[data-skin="2026"] .pitch-wrap { place-items: start center; }
+  body.is-match-center[data-skin="2026"] .pitch-wrap > svg { width: 100%; max-width: 100%; }
   body.is-match-center[data-skin="2026"] .player-table-wrap { max-height: none; overflow: visible; border: 0; }
   body.is-match-center[data-skin="2026"] .player-detail-card { order: -1; }
   body.is-match-center[data-skin="2026"] .player-metrics-table { display: block; min-width: 0; }
@@ -7048,3 +7063,14 @@ body[data-page="profile"] .team-radar-feature { grid-column: 1 / -1; width: 100%
 
 body[data-page="profile"] .profile-radar-feature .radar-comparison,
 body[data-page="profile"] .team-radar-feature .radar-comparison { width: 100%; justify-items: stretch; }
+
+/* 390px/320px overflow (a11y/dataviz audit 2026-11-30): the "Copa do Mundo Feminina" badge was nowrap
+   and the teams collective panels forced 392px. Kept at the END of the sheet so it wins over the base
+   rules declared above (same specificity, later wins). */
+@media (max-width: 480px) {
+  .edition-control { flex-wrap: wrap; min-width: 0; }
+  .competition-badge:not([hidden]) { white-space: normal; text-align: center; }
+  .coverage { min-width: 0; overflow-wrap: anywhere; }
+  body[data-page="teams"] .team-collective-panels { grid-template-columns: minmax(0, 1fr); }
+  body[data-page="teams"] .team-collective-panel { min-width: 0; }
+}
