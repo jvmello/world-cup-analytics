@@ -713,3 +713,55 @@ def test_players_payload_ships_filters_for_substrate_editions(tmp_path: Path) ->
     assert payload["filters"]["inferred_positions"] == ["Centroavante", "Goleiro", "Segundo atacante"]
     assert payload["filters"]["teams"] == ["Croatia", "Japan"]
     assert {item["api_position_group"] for item in payload["items"]} == {"Goleiro", "Atacante"}
+
+
+def test_2026_players_payload_blocks_repeat_only_what_a_ranking_needs() -> None:
+    # Regression (performance audit 2026-11-30): `leaders` (7 rankings) and `scatter` repeated every player's
+    # full ~100-field row, making /2026/players 73 MB while the SPA reads only `items`.
+    from webapp.thestatsapi_service import TheStatsApiBronzeService
+
+    full_row = {
+        "player_id": "pl_1", "player_name": "Lionel Messi", "team_name": "Argentina", "goals": 5, "xg": 4.2,
+        "minutes_played": 540, "resolved_position": "Atacante",
+        "radar": [{"axis": f"a{index}", "value": index} for index in range(40)],
+        "player_events": [{"minute": index} for index in range(200)],
+        "created_at": "2026-07-01", "slot_label": "RW",
+    }
+
+    slim = TheStatsApiBronzeService._slim_player_row(full_row)
+
+    assert slim == {
+        "player_id": "pl_1", "player_name": "Lionel Messi", "team_name": "Argentina", "goals": 5, "xg": 4.2,
+        "minutes_played": 540, "resolved_position": "Atacante",
+    }
+    assert "radar" not in slim and "player_events" not in slim
+
+
+def test_substrate_editions_ship_shot_breakdowns_for_the_donuts(tmp_path: Path) -> None:
+    # Phase 4 (2026-12-01): "Perfil das finalizações" (Jogadores) and "Perfil coletivo" (Seleções) draw donuts
+    # from `shot_breakdowns`; only the 2026 payload had it, so StatsBomb editions showed neither.
+    def shot(shot_id: str, part: str, kind: str, goal: bool, period: int = 1) -> dict:
+        return {
+            "match_id": "m1", "shot_id": shot_id, "team_name": "Argentina", "player_name": "P", "minute": 10,
+            "xg": 0.2, "is_goal": goal, "is_on_target": goal, "is_penalty": kind == "Penalty",
+            "body_part": part, "shot_type": kind, "payload": {"period": period},
+        }
+
+    substrate = FakeGoldSubstrate({
+        "players_agg": [{"player_id": "1", "player_name": "P", "team_name": "Argentina", "games": 1, "minutes_played": 90, "stats": {}}],
+        "teams_agg": [{"team_id": "1", "team_name": "Argentina", "played": 1, "goals_for": 2, "xg": 1.0, "shots": 4}],
+        "match_shots": [
+            shot("a", "Right Foot", "Open Play", True), shot("b", "Right Foot", "Open Play", False),
+            shot("c", "Head", "Corner", True), shot("d", "Left Foot", "Penalty", True),
+            shot("shootout", "Right Foot", "Penalty", True, period=5),  # not part of the match
+        ],
+    })
+    service = DataService(tmp_path, admin_db_path=tmp_path / "admin.db", gold_payload_repository=substrate)
+
+    breakdowns = service.players(2022)["shot_breakdowns"]
+    by_part = {row["label"]: row for row in breakdowns["body_part"]}
+
+    assert by_part["Right Foot"] == {"label": "Right Foot", "shots": 2, "goals": 1}  # the shootout kick is excluded
+    assert by_part["Head"]["goals"] == 1 and by_part["Left Foot"]["shots"] == 1
+    assert {row["label"] for row in breakdowns["shot_type"]} == {"Open Play", "Corner", "Penalty"}
+    assert service.teams(2022)["shot_breakdowns"] == breakdowns

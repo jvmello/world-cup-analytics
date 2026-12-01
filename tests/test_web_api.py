@@ -809,29 +809,28 @@ def test_player_modal_shot_map_is_compact_with_a_numeric_summary() -> None:
     assert "neon" not in shot_map_body.lower()
 
 
-def test_shot_breakdown_charts_are_pie_charts() -> None:
-    """"Perfil das finalizações" (Jogadores) and "Perfil coletivo" (Seleções) showed body-part/
-    shot-type breakdowns as numbered horizontal bar lists. Converted both to pie charts (the only
-    two reachable places this composition-style breakdown is shown — the benchmark-compared
-    distributionWithBenchmark() on the Profile screen is a different chart type, with a benchmark
-    overlay a pie can't represent, so it was deliberately left as a bar)."""
+def test_shot_breakdown_charts_use_donuts_for_few_labels_and_bars_for_many() -> None:
+    """Spec 011/012 (2026-07-11) had turned the body-part/shot-type breakdowns into bar lists. Phase 4
+    (2026-12-01, owner request): breakdowns with FEW labels (body part, shot result, passes right/wrong...)
+    are donuts again; the 8-label "Situação da finalização" stays a bar list — `breakdownChart()` picks per
+    label count (<= DONUT_MAX_LABELS). The benchmark-compared distribution on the Profile screen is a
+    different chart (it overlays a benchmark a donut cannot show) and stays a bar."""
     app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
     styles = (Path(__file__).parents[1] / "webapp/static/styles.css").read_text(encoding="utf-8")
 
-    assert "function pieChart(" in app_js
-    pie_chart_body = app_js[app_js.index("function pieChart("):app_js.index("function horizontalBars(")]
-    assert "Math.cos(angle)" in pie_chart_body and "Math.sin(angle)" in pie_chart_body
-    assert "pie-legend" in pie_chart_body
+    assert "function donutChart(" in app_js and "function pieChart(" not in app_js
+    donut_body = app_js[app_js.index("function donutChart("):app_js.index("function breakdownChart(")]
+    assert "Math.cos(angle)" in donut_body and "Math.sin(angle)" in donut_body
+    assert "pie-legend" in donut_body and "donut-total" in donut_body
+    assert "const DONUT_MAX_LABELS = 5" in app_js
+    chooser = app_js[app_js.index("function breakdownChart("):app_js.index("function horizontalBars(")]
+    assert "donutChart(" in chooser and "breakdownBars(" in chooser
 
     player_shot_breakdown_body = app_js[app_js.index("function playerShotBreakdown("):app_js.index("function playerCreationProfile(")]
-    # Spec 011 (2026-07-11): na tela Jogadores o breakdown virou barras
-    # horizontais com valor absoluto + percentual (breakdownBars).
-    assert 'breakdownBars(breakdowns[key], "goals"' in player_shot_breakdown_body
-    assert "pieChart(" not in player_shot_breakdown_body
+    assert 'breakdownChart(breakdowns[key], "goals"' in player_shot_breakdown_body
 
     team_collective_body = app_js[app_js.index("function teamCollectiveProfile("):app_js.index("function teamRankingExplorer(")]
-    # Spec 012 (2026-07-11): perfil coletivo também virou barras com absoluto + %.
-    assert 'breakdownBars(rows, "amount"' in team_collective_body
+    assert 'breakdownChart(rows, "amount"' in team_collective_body
     assert "team-collective-row" not in team_collective_body
     assert "team-collective-row" not in styles, "the now-unused bar-row CSS for team-collective must be removed, not left dead"
 
@@ -841,7 +840,7 @@ def test_shot_breakdown_charts_are_pie_charts() -> None:
     assert "player-distribution-bars" in benchmark_body
 
     assert ".pie-chart-wrap" in styles
-    assert ".pie-slice" in styles
+    assert ".pie-slice" in styles and ".donut-total" in styles
     # 2026-07-30: de-scoped off [data-skin="2026"] along with the rest of the
     # shared component styling — breakdownBars() renders on Jogadores/Seleções
     # for every edition now, not just 2026.
@@ -3868,3 +3867,27 @@ def test_thestatsapi_official_standings_take_precedence_over_fixture_projection(
         }
     ]
     assert payload["groups"][0]["matches"][0]["match_id"] == "mt_1"
+
+
+def test_phase4_position_heat_map_and_player_match_views_exist() -> None:
+    """Phase 4 (owner request, 2026-12-01): pitch heat map of every position, action heat map and a detailed
+    breakdown for one player in one match."""
+    app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
+    styles = (Path(__file__).parents[1] / "webapp/static/styles.css").read_text(encoding="utf-8")
+
+    zones = app_js[app_js.index("const POSITION_ZONES"):app_js.index("function positionZoneId(")]
+    for zone in ("gol", "zag", "le", "ld", "alae", "alad", "vol", "mc", "mle", "mld", "mei", "pe", "pd", "ata"):
+        assert f'id: "{zone}"' in zones
+    # centroavante / segundo atacante are ONE zone ("Atacante")
+    assert "Centroavante" not in zones and "Segundo atacante" not in zones
+    distribution = app_js[app_js.index("function playerPositionDistribution("):app_js.index("function breakdownBars(")]
+    assert "pitchBaseSvg(" in distribution and "position-heat-gradient" in distribution
+    assert "per90" in distribution and "horizontalBars(" not in distribution
+
+    assert "function actionHeatMap(" in app_js and "function playerActionPanel(" in app_js
+    assert "function playerPerformanceBreakdown(" in app_js
+    explorer_start = app_js.index("function playerExplorer(")
+    explorer = app_js[explorer_start:app_js.index("function drawRows()", explorer_start)]
+    assert "playerActionPanel(actionEvents, selected)" in explorer and "playerPerformanceBreakdown(selected)" in explorer
+    for selector in (".position-heatmap", ".action-heat-cell", ".heat-legend", ".player-breakdown", ".donut-chart-wrap"):
+        assert selector in styles

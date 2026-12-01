@@ -796,39 +796,59 @@
     "var(--wc26-purple, #7965a8)",
   ];
 
-  function pieChart(rows, valueKey, { name = item => item.label, unit = "" } = {}) {
+  // Donut for breakdowns with few labels (body part, shot result, passes right/wrong...). Replaces the old,
+  // unused pieChart. More than DONUT_MAX_LABELS slices stops being readable — breakdownChart() falls back to
+  // the bar list (breakdownBars) there. The legend keeps absolute value AND percentage, so nothing the bars
+  // showed is lost.
+  const DONUT_MAX_LABELS = 5;
+  function donutChart(rows, valueKey, { name = item => item.label, unit = "", caption = "total" } = {}) {
     const clean = rows
       .map(item => ({ item, value: Math.max(0, number(item?.[valueKey]) || 0) }))
       .filter(({ value }) => value > 0);
     const total = clean.reduce((sum, { value }) => sum + value, 0);
     if (!total) return emptyState(`Sem dados para ${metricName(valueKey)}`, "Esta métrica não está disponível no recorte selecionado.");
-    const size = 200, radius = 92, center = size / 2;
-    const svg = svgNode("svg", { viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": `Distribuição de ${metricName(valueKey)}` });
+    const size = 200, outer = 92, inner = 60, center = size / 2;
+    const point = (radius, angle) => [center + radius * Math.cos(angle), center + radius * Math.sin(angle)];
+    const svg = svgNode("svg", { viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": `Distribuição de ${metricName(valueKey)}: ${clean.map(({ item, value }) => `${name(item)} ${formatValue(Math.round(value / total * 1000) / 10)}%`).join(", ")}` });
     let angle = -Math.PI / 2;
     clean.forEach(({ item, value }, index) => {
       const fraction = value / total;
       const nextAngle = angle + fraction * 2 * Math.PI;
-      const x1 = center + radius * Math.cos(angle), y1 = center + radius * Math.sin(angle);
-      const x2 = center + radius * Math.cos(nextAngle), y2 = center + radius * Math.sin(nextAngle);
-      const largeArc = fraction > 0.5 ? 1 : 0;
-      const path = fraction >= 0.999
-        ? `M ${center} ${center - radius} A ${radius} ${radius} 0 1 1 ${center - 0.01} ${center - radius} Z`
-        : `M ${center} ${center} L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`;
-      const percentage = fraction * 100;
-      const tooltip = `${name(item)} · ${formatValue(value)}${unit} · ${formatValue(percentage)}%`;
+      let path;
+      if (fraction >= 0.999) {
+        path = `M ${center} ${center - outer} A ${outer} ${outer} 0 1 1 ${center} ${center + outer} A ${outer} ${outer} 0 1 1 ${center} ${center - outer} Z `
+          + `M ${center} ${center - inner} A ${inner} ${inner} 0 1 0 ${center} ${center + inner} A ${inner} ${inner} 0 1 0 ${center} ${center - inner} Z`;
+      } else {
+        const [ox1, oy1] = point(outer, angle), [ox2, oy2] = point(outer, nextAngle);
+        const [ix1, iy1] = point(inner, angle), [ix2, iy2] = point(inner, nextAngle);
+        const large = fraction > 0.5 ? 1 : 0;
+        path = `M ${ox1} ${oy1} A ${outer} ${outer} 0 ${large} 1 ${ox2} ${oy2} L ${ix2} ${iy2} A ${inner} ${inner} 0 ${large} 0 ${ix1} ${iy1} Z`;
+      }
+      const tooltip = `${name(item)} · ${formatValue(value)}${unit} · ${formatValue(Math.round(fraction * 1000) / 10)}%`;
       const slice = svgNode("path", {
-        d: path, class: "pie-slice", style: `--slice-color:${PIE_SLICE_COLORS[index % PIE_SLICE_COLORS.length]}`,
+        d: path, "fill-rule": "evenodd", class: "pie-slice donut-slice", style: `--slice-color:${PIE_SLICE_COLORS[index % PIE_SLICE_COLORS.length]}`,
         tabindex: "0", role: "img", "aria-label": tooltip,
       });
       svg.append(attachChartTooltip(slice, tooltip));
       angle = nextAngle;
     });
+    svg.append(
+      svgNode("text", { x: center, y: center + 4, "text-anchor": "middle", class: "donut-total" }, formatValue(total)),
+      svgNode("text", { x: center, y: center + 22, "text-anchor": "middle", class: "donut-caption" }, caption),
+    );
     const legend = node("ul", { class: "pie-legend" }, clean.map(({ item, value }, index) => node("li", {}, [
       node("i", { style: `--slice-color:${PIE_SLICE_COLORS[index % PIE_SLICE_COLORS.length]}`, "aria-hidden": "true" }),
       node("span", { text: name(item) }),
-      node("b", { text: `${formatValue(value)}${unit}` }),
+      node("b", { text: `${formatValue(value)}${unit} · ${formatValue(Math.round(value / total * 1000) / 10)}%` }),
     ])));
-    return node("div", { class: "pie-chart-wrap" }, [node("div", { class: "pie-chart-svg" }, svg), legend]);
+    return node("div", { class: "pie-chart-wrap donut-chart-wrap" }, [node("div", { class: "pie-chart-svg" }, svg), legend]);
+  }
+
+  function breakdownChart(rows, valueKey, options = {}) {
+    const positive = rows.filter(item => (number(item?.[valueKey]) || 0) > 0);
+    return positive.length >= 1 && positive.length <= DONUT_MAX_LABELS
+      ? donutChart(positive, valueKey, options)
+      : breakdownBars(rows, valueKey, options);
   }
 
   function horizontalBars(rows, metric, { name = personName, limit = 10, unit = "" } = {}) {
@@ -1491,6 +1511,10 @@
         src: `/api/editions/${year}/matches/${matchId}/pressure-map.png`,
         alt: "Mapa de densidade de pressões por seleção, gerado a partir dos eventos da partida.",
         loading: "lazy",
+        // Intrinsic size of the rendered PNG (12x5.2 in at 120 dpi): reserves the space before the image
+        // arrives, so the section stops jumping from 150 px to 630 px when it loads (CLS 0.129 in the audit).
+        width: 1440,
+        height: 624,
       }),
     ]);
   }
@@ -1733,6 +1757,136 @@
       node("span", {}, [node("i", { class: "legend-dot", style: `--team-color:${ACTION_TYPE_COLORS[type] || "var(--accent)"}` }), ACTION_TYPE_LABELS[type] || type])
     );
     return node("div", { class: "pitch-wrap player-action-map" }, [svg, node("div", { class: "chart-legend" }, legend)]);
+  }
+
+  // ---- one player in one match (StatsBomb event feed): heat map of where he acted + detailed stats ----
+  const ACTION_FILTERS = [
+    ["all", "Todas as ações", () => true],
+    ["pass", "Passes", event => event.event_type === "Pass"],
+    ["carry", "Conduções", event => event.event_type === "Carry"],
+    ["defence", "Ações defensivas", event => ["Pressure", "Ball Recovery", "Duel", "Interception", "Block", "Clearance"].includes(event.event_type)],
+  ];
+
+  // Events binned on a 40x27 grid of the 120x80 pitch, each spread over its neighbours (gaussian) so the
+  // result reads as density instead of a checkerboard.
+  function actionHeatGrid(events, cols = 40, rows = 27, sigma = 2.1) {
+    const grid = Array.from({ length: rows }, () => new Array(cols).fill(0));
+    const reach = 5;
+    events.forEach(event => {
+      const cx = Math.min(cols - 1, Math.max(0, Math.floor(number(event.x) / 120 * cols)));
+      const cy = Math.min(rows - 1, Math.max(0, Math.floor(number(event.y) / 80 * rows)));
+      for (let dy = -reach; dy <= reach; dy += 1) {
+        for (let dx = -reach; dx <= reach; dx += 1) {
+          const gx = cx + dx, gy = cy + dy;
+          if (gx < 0 || gy < 0 || gx >= cols || gy >= rows) continue;
+          grid[gy][gx] += Math.exp(-(dx * dx + dy * dy) / (2 * sigma * sigma));
+        }
+      }
+    });
+    return { grid, cols, rows, max: Math.max(0, ...grid.flat()) };
+  }
+
+  function actionHeatMap(events, player) {
+    if (!events.length) return emptyState("Sem ações neste filtro", "O jogador não tem ações registradas deste tipo na partida.");
+    const { grid, cols, rows, max } = actionHeatGrid(events);
+    const svg = pitchBaseSvg({
+      ariaLabel: `Mapa de calor de ${events.length} ações de ${player.player_name} no campo`,
+      title: "Onde o jogador atuou: quanto mais intenso, mais ações naquela região. Ataque para a direita.",
+    });
+    const cellWidth = 120 / cols, cellHeight = 80 / rows;
+    grid.forEach((line, row) => line.forEach((value, col) => {
+      const level = max > 0 ? value / max : 0;
+      if (level < 0.07) return;
+      svg.append(svgNode("rect", {
+        x: col * cellWidth, y: row * cellHeight, width: cellWidth, height: cellHeight,
+        class: "action-heat-cell", opacity: (0.1 + 0.78 * Math.pow(level, 0.7)).toFixed(3),
+      }));
+    }));
+    // text alternative: share of the actions in each third of the pitch
+    const thirds = [0, 0, 0];
+    events.forEach(event => { thirds[Math.min(2, Math.floor(number(event.x) / 40))] += 1; });
+    const share = count => `${formatValue(Math.round(count / events.length * 100))}%`;
+    const summary = `${events.length} ${events.length === 1 ? "ação" : "ações"}: ${share(thirds[0])} no terço defensivo, ${share(thirds[1])} no meio e ${share(thirds[2])} no terço de ataque.`;
+    return node("div", { class: "pitch-wrap player-action-map player-heat-map" }, [
+      svg,
+      node("div", { class: "heat-legend", "aria-hidden": "true" }, [node("span", { text: "menos ações" }), node("i"), node("span", { text: "mais ações" })]),
+      node("p", { class: "player-heat-summary", text: summary }),
+    ]);
+  }
+
+  // The player's actions in the match with a switch between the heat map and the individual actions, and a
+  // filter by kind of action. Null when the player has no located event.
+  function playerActionPanel(actionEvents, player) {
+    const mine = (actionEvents || []).filter(event =>
+      event.player_name === player.player_name && number(event.x) !== null && number(event.y) !== null
+    );
+    if (!mine.length) return null;
+    let view = "heat", filter = "all";
+    const host = node("div");
+    const viewTabs = attachTabListKeyNav(node("div", { class: "segmented-control action-view-switch", role: "tablist", "aria-label": "Forma de ver as ações" }));
+    const select = node("select", { "aria-label": "Tipo de ação" }, ACTION_FILTERS.map(([value, labelText]) => node("option", { value, text: labelText })));
+    const draw = () => {
+      viewTabs.querySelectorAll("button").forEach(button => {
+        const selected = button.dataset.view === view;
+        button.classList.toggle("is-active", selected);
+        button.setAttribute("aria-selected", String(selected));
+      });
+      const predicate = (ACTION_FILTERS.find(([value]) => value === filter) || ACTION_FILTERS[0])[2];
+      const events = mine.filter(predicate);
+      host.replaceChildren(view === "heat" ? actionHeatMap(events, player) : (playerActionMap(events, player) || emptyState("Sem ações neste filtro", "O jogador não tem ações registradas deste tipo na partida.")));
+    };
+    viewTabs.replaceChildren(...[["heat", "Mapa de calor"], ["points", "Ações"]].map(([key, labelText]) => node("button", {
+      type: "button", role: "tab", text: labelText, "data-view": key, onclick: () => { view = key; draw(); },
+    })));
+    select.onchange = event => { filter = event.target.value; draw(); };
+    draw();
+    return node("div", { class: "player-action-panel" }, [
+      node("div", { class: "player-action-controls" }, [viewTabs, node("label", {}, [node("span", { text: "Tipo de ação" }), select])]),
+      host,
+    ]);
+  }
+
+  // Detailed performance of one player in one match: stats grouped by what they describe, with the two
+  // "right vs wrong" splits (passes, duels) as donuts. Every figure is shown only when the source has it.
+  function playerPerformanceBreakdown(player) {
+    const has = key => metricAvailable(player[key]) && number(player[key]) !== null;
+    const stat = (labelText, key, unit = "") => (has(key) ? { label: labelText, value: `${formatValue(player[key])}${unit}` } : null);
+    const ratio = (labelText, doneKey, totalKey) => (has(doneKey) && has(totalKey) && number(player[totalKey]) > 0
+      ? { label: labelText, value: `${formatValue(player[doneKey])} de ${formatValue(player[totalKey])}` } : null);
+    const pressured = has("pressured_passes") && number(player.pressured_passes) > 0
+      ? { label: "Passes sob pressão", value: `${formatValue(player.pressured_passes)}${has("pressured_pass_accuracy") ? ` · ${formatValue(player.pressured_pass_accuracy)}% certos` : ""}` }
+      : null;
+    const groups = [
+      ["Passes", [stat("Passes tentados", "passes"), stat("Passes certos", "accurate_passes"), stat("Precisão", "pass_accuracy", "%"), stat("Passes para finalização", "key_passes"),
+        stat("Passes progressivos", "progressive_passes"), ratio("Passes longos certos", "accurate_long_balls", "total_long_balls"), pressured]],
+      ["Condução e progressão", [stat("Dribles certos", "successful_dribbles"), stat("Conduções progressivas", "progressive_carries"), stat("Distância progressiva", "progressive_distance", " m")]],
+      ["Defesa", [stat("Desarmes", "tackles"), stat("Interceptações", "interceptions"), stat("Cortes", "clearances"), stat("Recuperações", "recoveries"),
+        stat("Duelos ganhos", "duels_won"), stat("Pressões", "pressures"), stat("Contrapressões", "counterpressures")]],
+      ["Ataque", [stat("Finalizações", "shots"), stat("Finalizações no alvo", "shots_on_target"), stat("Gols", "goals"), stat("xG", "xg"), stat("xA", "xa"), stat("Assistências", "assists")]],
+      ["Goleiro", [stat("Defesas", "saves")]],
+    ];
+    const sections = groups.map(([title, metrics]) => modalStatSection(title, metrics)).filter(Boolean);
+    const donuts = [];
+    const attempted = number(player.passes), accurate = number(player.accurate_passes);
+    if (attempted > 0 && accurate !== null && accurate <= attempted) {
+      donuts.push(node("div", { class: "player-breakdown-donut" }, [
+        node("h4", { text: "Passes" }),
+        donutChart([{ label: "Certos", value: accurate }, { label: "Errados", value: attempted - accurate }], "value", { caption: "passes" }),
+      ]));
+    }
+    const duelsWon = number(player.duels_won), duelsLost = number(player.duels_lost);
+    if (duelsWon !== null && duelsLost !== null && duelsWon + duelsLost > 0) {
+      donuts.push(node("div", { class: "player-breakdown-donut" }, [
+        node("h4", { text: "Duelos" }),
+        donutChart([{ label: "Ganhos", value: duelsWon }, { label: "Perdidos", value: duelsLost }], "value", { caption: "duelos" }),
+      ]));
+    }
+    if (!sections.length && !donuts.length) return null;
+    return node("section", { class: "player-breakdown" }, [
+      node("h4", { class: "player-breakdown-title", text: "Detalhamento da atuação" }),
+      donuts.length ? node("div", { class: "player-breakdown-donuts" }, donuts) : null,
+      sections.length ? node("div", { class: "player-breakdown-grid" }, sections) : null,
+    ]);
   }
 
   function xgFlowPlot(rows, kits = null) {
@@ -3074,7 +3228,7 @@
         const rows = (breakdowns?.[key] || []).map(item => ({ ...item, amount: number(item[mode]) || 0 }));
         return node("article", { class: "team-collective-panel" }, [
           node("h3", { text: title }),
-          breakdownBars(rows, "amount", { name: item => labels[String(item.label).toLowerCase()] || label(item.label) }),
+          breakdownChart(rows, "amount", { name: item => labels[String(item.label).toLowerCase()] || label(item.label), caption: mode === "goals" ? "gols" : "finalizações" }),
         ]);
       }));
     };
@@ -3311,28 +3465,132 @@
     });
   }
 
+  // Every position the product knows, placed where it plays on a 120x80 pitch (own goal on the left, attacking to
+  // the right). "Atacante" is a single zone: centroavante and segundo atacante were merged on purpose.
+  const POSITION_ZONES = [
+    { id: "gol", label: "Goleiro", short: "GOL", x: 8, y: 40 },
+    { id: "zag", label: "Zagueiro", short: "ZAG", x: 26, y: 40 },
+    { id: "le", label: "Lateral esquerdo", short: "LE", x: 34, y: 13 },
+    { id: "ld", label: "Lateral direito", short: "LD", x: 34, y: 67 },
+    { id: "alae", label: "Ala esquerdo", short: "AE", x: 50, y: 11 },
+    { id: "alad", label: "Ala direito", short: "AD", x: 50, y: 69 },
+    { id: "vol", label: "Volante", short: "VOL", x: 46, y: 40 },
+    { id: "mc", label: "Meio-campista central", short: "MC", x: 62, y: 40 },
+    { id: "mle", label: "Meia lateral esquerdo", short: "ME", x: 66, y: 22 },
+    { id: "mld", label: "Meia lateral direito", short: "MD", x: 66, y: 58 },
+    { id: "mei", label: "Meia ofensivo", short: "MEI", x: 80, y: 40 },
+    { id: "pe", label: "Ponta esquerda", short: "PE", x: 96, y: 15 },
+    { id: "pd", label: "Ponta direita", short: "PD", x: 96, y: 65 },
+    { id: "ata", label: "Atacante", short: "ATA", x: 106, y: 40 },
+    // Roles whose side the data does not give (TheStatsAPI often says just "Lateral" or "Ponta"): kept as their
+    // own zone, drawn on BOTH flanks with a dashed ring, instead of being dropped from the pitch.
+    { id: "lat", label: "Lateral (lado não informado)", short: "LAT*", points: [[34, 13], [34, 67]], sideless: true },
+    { id: "ala", label: "Ala (lado não informado)", short: "ALA*", points: [[50, 11], [50, 69]], sideless: true },
+    { id: "mlat", label: "Meia lateral (lado não informado)", short: "ML*", points: [[66, 22], [66, 58]], sideless: true },
+    { id: "pon", label: "Ponta (lado não informado)", short: "PON*", points: [[96, 15], [96, 65]], sideless: true },
+  ];
+
+  // Which zone a player belongs to, from the (already localized or canonical) role text; roles that do not
+  // say a side ("Lateral", "Ponta") fall back to the resolved side when the data has one.
+  function positionZoneId(player) {
+    const plain = value => String(value || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+    const role = plain(player?.resolved_position || player?.primary_inferred_role || player?.position);
+    const side = plain(player?.resolved_side || player?.inferred_side);
+    const isLeft = /esquerd/.test(role) || (!/direit/.test(role) && side.startsWith("esq"));
+    const isRight = /direit/.test(role) || (!/esquerd/.test(role) && side.startsWith("dir"));
+    const sided = (left, right, unknown = null) => (isLeft ? left : isRight ? right : unknown);
+    if (/^gol/.test(role) || role === "g" || role === "gk") return "gol";
+    if (/^zagueir|^defensor|^defesa/.test(role)) return "zag";
+    if (/^lateral/.test(role)) return sided("le", "ld", "lat");
+    if (/^ala\b/.test(role)) return sided("alae", "alad", "ala");
+    if (/^meia lateral/.test(role)) return sided("mle", "mld", "mlat");
+    if (/^ponta/.test(role)) return sided("pe", "pd", "pon");
+    if (/^volante/.test(role)) return "vol";
+    if (/^meio-campista|^meio campista|^meio-campo/.test(role)) return "mc";
+    if (/^meia ofensiv|^meia\b/.test(role)) return "mei";
+    if (/^atacante|^centroavante|^segundo atacante/.test(role)) return "ata";
+    return null;
+  }
+
   function playerPositionDistribution(rows) {
-    const metrics = [
-      ["goals", "Gols"], ["xg", "xG"], ["shots", "Finalizações"], ["assists", "Assistências"],
+    const allMetrics = [
+      ["goals", "Gols"], ["xg", "xG"], ["shots", "Finalizações"], ["assists", "Assistências"], ["xa", "xA"], ["key_passes", "Passes para finalização"],
       ["tackles", "Desarmes"], ["interceptions", "Interceptações"], ["clearances", "Cortes"], ["defensive_actions", "Ações defensivas"],
     ];
-    const host = node("div");
+    const metrics = allMetrics.filter(([key]) => rows.some(player => number(player[key]) !== null));
+    if (!metrics.length) return emptyState("Produção por posição indisponível", "Não há métricas suficientes neste recorte.");
+    let mode = "per90";
+    const host = node("div", { class: "position-heatmap" });
     const select = node("select", { "aria-label": "Métrica por posição" }, metrics.map(([value, labelText]) => node("option", { value, text: labelText })));
+    const modeTabs = attachTabListKeyNav(node("div", { class: "segmented-control position-heat-mode", role: "tablist", "aria-label": "Forma de medir" }));
     const draw = () => {
-      const metric = select.value || "goals";
-      const grouped = new Map();
-      const samples = new Map();
-      rows.forEach(player => {
-        const key = resolvedPlayerPosition(player);
-        grouped.set(key, (grouped.get(key) || 0) + (number(player[metric]) || 0));
-        samples.set(key, (samples.get(key) || 0) + 1);
+      const metric = select.value || metrics[0][0];
+      const metricLabel = (metrics.find(([key]) => key === metric) || [metric, metric])[1];
+      modeTabs.querySelectorAll("button").forEach(button => {
+        const selected = button.dataset.mode === mode;
+        button.classList.toggle("is-active", selected);
+        button.setAttribute("aria-selected", String(selected));
       });
-      const values = [...grouped].map(([labelText, value]) => ({ label: `${labelText} (${samples.get(labelText)})`, value: Math.round(value * 100) / 100 })).sort((a, b) => b.value - a.value);
-      host.replaceChildren(horizontalBars(values, "value", { name: item => item.label, limit: 8 }));
+      const zones = new Map(POSITION_ZONES.map(zone => [zone.id, { ...zone, total: 0, minutes: 0, players: 0 }]));
+      let unplaced = 0;
+      rows.forEach(player => {
+        const zone = zones.get(positionZoneId(player));
+        if (!zone) { unplaced += 1; return; }
+        zone.total += number(metric === "defensive_actions" ? defensiveActions(player) : player[metric]) || 0;
+        zone.minutes += number(player.minutes_played) || 0;
+        zone.players += 1;
+      });
+      // Per 90 is the fair comparison between positions (a position with more players/minutes always has more
+      // in total): the zone's production per 90 minutes played by whoever occupied it.
+      const valueOf = zone => (mode === "per90" ? (zone.minutes > 0 ? zone.total / zone.minutes * 90 : 0) : zone.total);
+      const list = [...zones.values()].filter(zone => zone.players > 0).map(zone => ({ ...zone, value: valueOf(zone) }));
+      const max = Math.max(0, ...list.map(zone => zone.value));
+      const format = value => formatValue(Math.round(value * 100) / 100);
+      const svg = pitchBaseSvg({ ariaLabel: `Campo com a produção de ${metricLabel} por posição`, title: `${metricLabel} ${mode === "per90" ? "por 90 minutos" : "no total"}, por posição` });
+      const defs = svgNode("defs");
+      const gradient = svgNode("radialGradient", { id: "position-heat-gradient" });
+      [["0%", 1], ["55%", 0.6], ["100%", 0]].forEach(([offset, opacity]) => gradient.append(svgNode("stop", { offset, style: `stop-color:var(--accent);stop-opacity:${opacity}` })));
+      defs.append(gradient);
+      svg.append(defs);
+      list.forEach(zone => {
+        const intensity = max > 0 ? Math.sqrt(zone.value / max) : 0;
+        const radius = 5.5 + 4.5 * intensity;
+        const name = localizeLabel(zone.label);
+        const anchors = zone.points || [[zone.x, zone.y]];
+        const tooltip = `${name} · ${format(zone.value)} ${metricLabel}${mode === "per90" ? " por 90 min" : ""} · ${zone.players} ${zone.players === 1 ? "jogador" : "jogadores"} · ${formatValue(Math.round(zone.minutes))} min`;
+        const group = svgNode("g", { class: `position-zone${zone.sideless ? " is-sideless" : ""}`, tabindex: "0", role: "img", "aria-label": tooltip });
+        anchors.forEach(([ax, ay]) => {
+          group.append(
+            svgNode("circle", { cx: ax, cy: ay, r: radius * 1.35, fill: "url(#position-heat-gradient)", opacity: 0.3 + 0.7 * intensity }),
+            svgNode("circle", { cx: ax, cy: ay, r: radius, class: zone.sideless ? "position-zone-ring" : "position-zone-core", opacity: 0.35 + 0.65 * intensity }),
+            svgNode("text", { x: ax, y: ay - 0.2, "text-anchor": "middle", class: "position-zone-label" }, zone.short),
+            svgNode("text", { x: ax, y: ay + 3, "text-anchor": "middle", class: "position-zone-value" }, format(zone.value)),
+          );
+        });
+        svg.append(attachChartTooltip(group, tooltip));
+      });
+      const ranking = [...list].sort((left, right) => right.value - left.value).slice(0, 5);
+      host.replaceChildren(
+        node("div", { class: "pitch-wrap position-pitch" }, svg),
+        node("div", { class: "position-heat-side" }, [
+          node("h4", { text: `Posições mais produtivas · ${metricLabel}` }),
+          node("ol", { class: "position-heat-ranking" }, ranking.map(zone => node("li", {}, [
+            node("span", { text: localizeLabel(zone.label) }),
+            node("b", { text: `${format(zone.value)}${mode === "per90" ? " /90" : ""}` }),
+            node("small", { text: `${zone.players} ${zone.players === 1 ? "jogador" : "jogadores"}` }),
+          ]))),
+          node("div", { class: "heat-legend", "aria-hidden": "true" }, [node("span", { text: "menos" }), node("i"), node("span", { text: "mais" })]),
+          list.some(zone => zone.sideless) ? node("p", { class: "position-heat-note", text: "* O lado desses jogadores não foi informado pela fonte: o valor é o mesmo nos dois lados do campo." }) : null,
+          unplaced ? node("p", { class: "position-heat-note", text: `${unplaced} ${unplaced === 1 ? "jogador sem" : "jogadores sem"} posição definida não aparecem no campo.` }) : null,
+        ]),
+      );
     };
+    modeTabs.replaceChildren(...[["per90", "Por 90 minutos"], ["total", "Total"]].map(([key, labelText]) => node("button", {
+      type: "button", role: "tab", text: labelText, "data-mode": key, onclick: () => { mode = key; draw(); },
+    })));
     select.onchange = draw; draw();
     return node("div", { class: "player-position-production" }, [
-      node("label", {}, [node("span", { text: "Métrica" }), select]),
+      node("div", { class: "position-heat-controls" }, [node("label", {}, [node("span", { text: "Métrica" }), select]), modeTabs]),
       host,
     ]);
   }
@@ -3359,7 +3617,7 @@
       .filter(([key]) => breakdowns?.[key]?.length)
       .map(([key, title, labels]) => node("article", { class: "analysis-chart-panel" }, [
         node("header", {}, [node("span", {}, [node("h3", { text: title }), node("p", { text: "Finalizações convertidas na competição." })])]),
-        breakdownBars(breakdowns[key], "goals", { name: item => labels[String(item.label).toLowerCase()] || label(item.label) }),
+        breakdownChart(breakdowns[key], "goals", { name: item => labels[String(item.label).toLowerCase()] || label(item.label), caption: "gols" }),
       ]));
     return panels.length ? node("div", { class: "analysis-chart-grid" }, panels) : null;
   }
@@ -6093,7 +6351,8 @@
     }
 
     function drawDetail() {
-      const actionMap = playerActionMap(actionEvents, selected);
+      const actionMap = playerActionPanel(actionEvents, selected);
+      const breakdown = playerPerformanceBreakdown(selected);
       detail.replaceChildren(
         node("div", { class: "player-detail-head" }, [
           node("div", {}, [
@@ -6117,6 +6376,7 @@
           ["Precisão passe", selected.pass_accuracy !== null && selected.pass_accuracy !== undefined ? `${formatValue(selected.pass_accuracy)}%` : null],
           ["Ações defensivas", defensiveActions(selected)],
         ].map(([key, value]) => node("div", {}, [node("dt", { text: key }), node("dd", { text: formatValue(value) })]))),
+        breakdown,
         actionMap
       );
     }
@@ -6335,7 +6595,7 @@
       fragment.append(section("Radares dos jogadores", null, playerRadarGrid(data.players || []), "wide-chart", "match-player-radars"));
       fragment.append(section("Rede de passes", null, passNetwork(data.action_events, match, matchKits(match), data.players), "wide-chart", "match-pass-network"));
       const hasPressures = (data.action_events || []).some(event => event.event_type === "Pressure" && number(event.x) !== null && number(event.y) !== null);
-      fragment.append(section("Mapa de pressão", null, pressureMapImage(data.year, match.match_id, hasPressures), "wide-chart", "match-pressure-map"));
+      fragment.append(section("Mapa de pressão", null, pressureMapImage(data.year, match.match_key || match.match_id, hasPressures), "wide-chart", "match-pressure-map"));
       fragment.append(section("Gráficos de dicionário", null, dictionaryChartsPanel(data, match), "wide-chart", "match-dictionary-charts"));
     } else if (matchPenaltyShots(data).some(shot => shot.is_penalty)) {
       fragment.append(section("Pênaltis", null, penaltyGoalDiagram(matchPenaltyShots(data), match), "", "match-penalties"));

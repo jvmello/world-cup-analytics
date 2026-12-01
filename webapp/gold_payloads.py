@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 from typing import Any
 
 
@@ -36,6 +38,12 @@ class GoldPayloadRepository:
             self.database_url and self.database_url.startswith("postgres")
         )
         self._pool: Any | None = None
+        # Short-lived cache of the SMALL edition-wide substrate tables: one match-detail request reads
+        # matches / players_agg / teams_agg / match_players ... several times, and each read was a full
+        # round trip. Rows only change on a gold rebuild, so a minute of staleness is harmless.
+        self._substrate_cache: dict[tuple[int, str], tuple[float, list[dict[str, Any]]]] = {}
+        self._substrate_cache_lock = threading.Lock()
+        self._substrate_ttl = float(os.getenv("GOLD_SUBSTRATE_TTL_SECONDS", "60"))
 
     def _connection_pool(self) -> Any | None:
         if self._unavailable:
@@ -196,36 +204,57 @@ class GoldPayloadRepository:
             if conn is not None:
                 pool.putconn(conn)
 
-    def substrate_rows(self, year: int, table: str) -> list[dict[str, Any]] | None:
+    # Tables worth caching edition-wide (hundreds to a few thousand rows). `match_events` is ~155k rows per
+    # edition and is only ever read for ONE match at a time.
+    _CACHEABLE_SUBSTRATE_TABLES = {
+        "matches", "match_players", "match_shots", "players_agg", "teams_agg", "standings", "edition_summary",
+    }
+    _MATCH_SCOPED_TABLES = {"matches", "match_players", "match_shots", "match_events"}
+
+    def substrate_rows(self, year: int, table: str, match_id: str | None = None) -> list[dict[str, Any]] | None:
         """Raw `gold.<table>` rows for `year` — used by `DataService`'s legacy
         frame-based rendering path (`matches_frame`/`teams_frame`/etc.) for
         editions that have a Postgres substrate but no pre-computed
         `gold.api_payloads` (StatsBomb editions — see `src/statsbomb/serving.py`).
         Returns None (not []) when Postgres itself is unreachable, so callers
-        can tell "no rows for this edition" apart from "couldn't check"."""
+        can tell "no rows for this edition" apart from "couldn't check".
+
+        `match_id` narrows a per-match table to ONE match in SQL (the primary keys lead with
+        `(edition_year, match_id, ...)`). Without it a match page pulled all ~155k `match_events`
+        rows of the edition (3 s, plus 2 s of dict building) just to keep a few hundred."""
         if table not in {
             "matches", "match_players", "match_shots", "match_events", "players_agg",
             "teams_agg", "standings", "edition_summary",
         }:
             raise ValueError(f"Unknown gold table: {table}")
+        if match_id is not None and table not in self._MATCH_SCOPED_TABLES:
+            match_id = None
+
+        cacheable = match_id is None and table in self._CACHEABLE_SUBSTRATE_TABLES and self._substrate_ttl > 0
+        if cacheable:
+            with self._substrate_cache_lock:
+                hit = self._substrate_cache.get((year, table))
+            if hit is not None and time.monotonic() - hit[0] < self._substrate_ttl:
+                return [dict(row) for row in hit[1]]
+
         pool = self._connection_pool()
         if pool is None:
             return None
-        try:
-            import psycopg2.extras
-        except ImportError:
-            self._unavailable = True
-            return None
-
         conn = None
         try:
             conn = pool.getconn()
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute(
-                    f"SELECT * FROM gold.{table} WHERE edition_year = %s",
-                    (year,),
-                )
-                rows = cur.fetchall()
+            # A plain cursor + zip beats RealDictCursor here: RealDictRow.__setitem__ alone was ~2.3 s of a
+            # 5 s request when a whole edition's events were read.
+            with conn.cursor() as cur:
+                if match_id is None:
+                    cur.execute(f"SELECT * FROM gold.{table} WHERE edition_year = %s", (year,))
+                else:
+                    cur.execute(
+                        f"SELECT * FROM gold.{table} WHERE edition_year = %s AND match_id = %s",
+                        (year, str(match_id)),
+                    )
+                columns = [column[0] for column in cur.description]
+                rows = [dict(zip(columns, values)) for values in cur.fetchall()]
         except Exception:
             if conn is not None:
                 try:
@@ -236,7 +265,11 @@ class GoldPayloadRepository:
         finally:
             if conn is not None:
                 pool.putconn(conn)
-        return [dict(row) for row in rows]
+        if cacheable:
+            with self._substrate_cache_lock:
+                self._substrate_cache[(year, table)] = (time.monotonic(), rows)
+            return [dict(row) for row in rows]
+        return rows
 
     def resolve_match_ref(self, year: int, ref: str) -> str | None:
         """Resolve a matches/{ref} path param into the raw provider id used

@@ -4,7 +4,9 @@ import asyncio
 import os
 import re
 import secrets
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Callable
@@ -17,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -56,7 +59,10 @@ class NoCacheStaticFiles(StaticFiles):
         if Path(path).name in self._blocked_assets:
             raise HTTPException(status_code=404, detail="Not Found")
         response = await super().get_response(path, scope)
-        response.headers["Cache-Control"] = "no-store"
+        # "no-cache", not "no-store": the browser may keep the file but must revalidate (StaticFiles sends
+        # ETag/Last-Modified), so a deploy is picked up immediately AND an unchanged app.js/styles.css
+        # (~720 KB together) costs a 304 instead of a full download on every page load.
+        response.headers["Cache-Control"] = "no-cache"
         return response
 
 
@@ -97,6 +103,9 @@ def create_app(
         allow_methods=["GET", "OPTIONS"],
         allow_headers=["Content-Type"],
     )
+    # The match detail of a StatsBomb edition is ~1.9 MB of JSON (168 KB gzipped) and /2026/players is tens of
+    # MB: compress everything above 1 KB. Outermost on purpose (added last), so it sees the final body.
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
     service = DataService(
         data_root,
         admin_db_path=admin_db_path,
@@ -360,6 +369,12 @@ def create_app(
             return raw
         return service.match_detail(year, raw_match_id)
 
+    # Rendering the pressure map (matplotlib + KDE) takes seconds and the result only changes on a gold
+    # rebuild, so keep the most recent images in memory (small LRU: ~270 KB each).
+    pressure_png_cache: "OrderedDict[tuple[int, str], bytes]" = OrderedDict()
+    pressure_png_lock = threading.Lock()
+    PRESSURE_PNG_CACHE_SIZE = 48
+
     def pressure_map_png(year: int, match_id: str) -> Response:
         # StatsBomb-only (gold.match_events has no 2026 counterpart, see
         # src/thestatsapi/serving.py) — matplotlib/mplsoccer image generated
@@ -367,12 +382,22 @@ def create_app(
         require_year(year)
         require_safe_id(match_id)
         raw_match_id = service.gold_payloads.resolve_match_ref(year, match_id) or match_id
-        data = service.pressure_events(year, raw_match_id)
-        if data is None:
-            raise HTTPException(status_code=404, detail="Not Found")
-        from .pressure_map import render_pressure_map_png
+        cache_key = (year, str(raw_match_id))
+        with pressure_png_lock:
+            png = pressure_png_cache.get(cache_key)
+            if png is not None:
+                pressure_png_cache.move_to_end(cache_key)
+        if png is None:
+            data = service.pressure_events(year, raw_match_id)
+            if data is None:
+                raise HTTPException(status_code=404, detail="Not Found")
+            from .pressure_map import render_pressure_map_png
 
-        png = render_pressure_map_png(data.get("home_team"), data.get("away_team"), data.get("pressures") or [])
+            png = render_pressure_map_png(data.get("home_team"), data.get("away_team"), data.get("pressures") or [])
+            with pressure_png_lock:
+                pressure_png_cache[cache_key] = png
+                while len(pressure_png_cache) > PRESSURE_PNG_CACHE_SIZE:
+                    pressure_png_cache.popitem(last=False)
         return Response(content=png, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
     app.get("/api/editions/{year}/teams/{team_id}")(team_detail)

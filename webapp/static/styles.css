@@ -7065,6 +7065,50 @@ body[data-page="profile"] .team-radar-feature { grid-column: 1 / -1; width: 100%
 body[data-page="profile"] .profile-radar-feature .radar-comparison,
 body[data-page="profile"] .team-radar-feature .radar-comparison { width: 100%; justify-items: stretch; }
 
+/* ---- Phase 4 (2026-12-01): donuts, position heat map, per-player heat map and breakdown ---- */
+.donut-slice { stroke: var(--surface); stroke-width: 2; }
+.donut-total { fill: var(--ink); font: 800 30px/1 Georgia, serif; font-variant-numeric: tabular-nums; }
+.donut-caption { fill: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.donut-chart-wrap .pie-chart-svg { width: min(190px, 100%); }
+.pie-legend b { font-weight: 800; }
+
+.position-heat-controls, .player-action-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 18px; margin-bottom: 14px; }
+.position-heat-controls label, .player-action-controls label { display: grid; gap: 5px; font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.position-heatmap { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(220px, 1fr); gap: 20px; align-items: start; }
+.position-pitch svg { display: block; width: 100%; height: auto; }
+.position-zone { outline: none; cursor: default; }
+.position-zone:focus-visible circle:first-child { stroke: var(--accent); stroke-width: .6; }
+.position-zone-core { fill: var(--accent); }
+.position-zone-ring { fill: none; stroke: var(--accent); stroke-width: .35; stroke-dasharray: 1.4 1; opacity: .8; }
+.position-zone-label { fill: #fff; font-size: 3.1px; font-weight: 900; paint-order: stroke; stroke: rgba(0, 0, 0, .75); stroke-width: .7px; stroke-linejoin: round; pointer-events: none; }
+.position-zone-value { fill: #fff; font-size: 2.3px; font-weight: 800; paint-order: stroke; stroke: rgba(0, 0, 0, .75); stroke-width: .55px; stroke-linejoin: round; pointer-events: none; }
+.position-heat-side h4 { margin: 0 0 10px; font-size: 13px; }
+.position-heat-ranking { display: grid; gap: 8px; margin: 0 0 16px; padding: 0; list-style: none; counter-reset: heat; }
+.position-heat-ranking li { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 9px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent); background: var(--surface); counter-increment: heat; }
+.position-heat-ranking li::before { content: counter(heat) "º"; grid-row: 1 / 3; align-self: center; color: var(--muted); font-size: 11px; font-weight: 800; }
+.position-heat-ranking li { grid-template-columns: 24px 1fr auto; }
+.position-heat-ranking span { font-weight: 800; }
+.position-heat-ranking b { font-variant-numeric: tabular-nums; color: var(--accent); }
+.position-heat-ranking small { grid-column: 2 / 4; color: var(--muted); font-size: 11px; }
+.position-heat-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+.heat-legend { display: flex; align-items: center; gap: 10px; margin-top: 10px; color: var(--muted); font-size: 11px; }
+.heat-legend i { display: block; width: 120px; height: 8px; border: 1px solid var(--line); background: linear-gradient(90deg, transparent, var(--accent)); }
+.action-heat-cell { fill: var(--accent); shape-rendering: crispEdges; }
+.player-heat-summary { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+.player-action-panel { margin-top: 18px; }
+
+.player-breakdown { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.player-breakdown-title { margin: 0 0 12px; font-size: 14px; }
+.player-breakdown-donuts { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; margin-bottom: 14px; }
+.player-breakdown-donut h4 { margin: 0 0 8px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.player-breakdown-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.player-breakdown-grid .player-modal-section { margin: 0; padding: 12px 14px; border: 1px solid var(--line); background: var(--surface); }
+.player-breakdown-grid .player-modal-section h3 { margin: 0 0 8px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+
+@media (max-width: 760px) {
+  .position-heatmap { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* 390px/320px overflow (a11y/dataviz audit 2026-11-30): the "Copa do Mundo Feminina" badge was nowrap
    and the teams collective panels forced 392px. Kept at the END of the sheet so it wins over the base
    rules declared above (same specificity, later wins). */

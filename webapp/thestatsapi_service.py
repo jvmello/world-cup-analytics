@@ -826,10 +826,30 @@ class TheStatsApiBronzeService:
             "notice": "Partida ainda não realizada — estatísticas da campanha na Copa até aqui, sem previsão de resultado.",
         }
 
+    # `items` carries every player once with all ~100 fields. `leaders` (7 rankings, up to 1,036 players each)
+    # and `scatter` used to repeat those same full rows, so the 2026 payload was 73 MB: 45 MB of leaders,
+    # 14 MB of scatter, 14 MB of items — and the SPA's players page reads only `items`. The two derived
+    # blocks now keep just what a ranking or a scatter point needs (identity, position and the headline
+    # numbers); anything else is looked up in `items` by `player_id`.
+    _PLAYER_SLIM_KEYS = (
+        "player_id", "player_name", "team_id", "team_name", "position", "resolved_position", "macroposition",
+        "api_position_group", "games", "minutes_played", "goals", "assists", "xg", "xa", "shots",
+        "shots_on_target", "xg_per_shot", "goals_minus_xg", "goals_per_90", "xg_per_90", "shots_per_90",
+        "match_key", "player_internal_id", "team_internal_id",
+    )
+
+    @classmethod
+    def _slim_player_row(cls, row: dict[str, Any]) -> dict[str, Any]:
+        return {key: row[key] for key in cls._PLAYER_SLIM_KEYS if key in row}
+
     def players(self, year: int) -> dict[str, Any]:
         details = self._all_match_details(year)
         rows = self._aggregate_player_analytics(self._aggregate_players(details))
         shots = [shot for detail in details for shot in detail.get("shot_map", [])]
+        slim_leaders = {
+            metric: [self._slim_player_row(row) for row in ranked]
+            for metric, ranked in self.player_leaders(rows).items()
+        }
         return json_safe(
             {
                 "year": year,
@@ -843,14 +863,14 @@ class TheStatsApiBronzeService:
                     "xg": self._total(rows, "xg"),
                     "xa": self._total(rows, "xa"),
                 },
-                "leaders": self.player_leaders(rows),
+                "leaders": slim_leaders,
                 "filters": {
                     "teams": sorted({row["team_name"] for row in rows if row.get("team_name")}),
                     "positions": sorted({row["position"] for row in rows if row.get("position")}),
                     "position_groups": sorted({row["api_position_group"] for row in rows if row.get("api_position_group")}),
                     "inferred_positions": sorted({row["resolved_position"] for row in rows if row.get("resolved_position")}),
                 },
-                "scatter": rows,
+                "scatter": [self._slim_player_row(row) for row in rows],
                 "shot_breakdowns": self._player_shot_breakdowns(shots),
                 "items": rows,
                 "notice": None if rows else "Estatísticas de jogadores ainda não estão disponíveis.",

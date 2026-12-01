@@ -208,7 +208,18 @@ class DataService:
             **(extra or {}),
         }
 
-    def _gold_substrate_frame(self, year: int, table: str) -> pd.DataFrame:
+    def _substrate_rows(self, year: int, table: str, match_id: str | None) -> list[dict[str, Any]] | None:
+        """`gold_payloads.substrate_rows`, narrowed to one match in SQL when the repository supports it
+        (test doubles that only implement `(year, table)` get the full table — callers filter by match
+        id afterwards anyway)."""
+        if match_id is not None:
+            try:
+                return self.gold_payloads.substrate_rows(year, table, match_id=str(match_id))
+            except TypeError:
+                pass
+        return self.gold_payloads.substrate_rows(year, table)
+
+    def _gold_substrate_frame(self, year: int, table: str, match_id: str | None = None) -> pd.DataFrame:
         """`gold.<table>` rows for `year`, read through the same Postgres
         pool as the 2026 payload fast-path — used by editions that have a
         Postgres substrate but no pre-computed `gold.api_payloads` (every
@@ -222,7 +233,7 @@ class DataService:
         Postgres instance's data bleed through."""
         if not self.gold_enabled:
             return pd.DataFrame()
-        rows = self.gold_payloads.substrate_rows(year, table)
+        rows = self._substrate_rows(year, table, match_id)
         frame = pd.DataFrame(rows or [])
         # Applied here (not per call site) so every consumer of these two
         # tables gets it for free — home rankings (players_frame ->
@@ -313,6 +324,26 @@ class DataService:
                 if total in frame.columns and per_game not in frame.columns:
                     frame[per_game] = (pd.to_numeric(frame[total], errors="coerce") / played).round(2)
         return frame
+
+    def _edition_shot_breakdowns(self, year: int) -> dict[str, list[dict[str, Any]]]:
+        """Goals/shots per body part and per shot type over the whole edition (match play only — the shootout is
+        not part of it), in the same shape the 2026 payload ships (`[{label, shots, goals}]`). Feeds the
+        "Perfil das finalizações" (Jogadores) and "Perfil coletivo" (Seleções) donuts for StatsBomb editions."""
+        frame, _shootout = self._split_shootout_shots(self._gold_shots_frame(year))
+        if frame.empty:
+            return {}
+        result: dict[str, list[dict[str, Any]]] = {}
+        goals = frame["is_goal"].fillna(False).astype(bool) if "is_goal" in frame.columns else pd.Series(False, index=frame.index)
+        for column in ("body_part", "shot_type"):
+            if column not in frame.columns:
+                continue
+            labels = frame[column].fillna("Não informado").astype(str)
+            totals = labels.value_counts()
+            result[column] = [
+                {"label": label, "shots": int(total), "goals": int(goals[labels == label].sum())}
+                for label, total in totals.items()
+            ]
+        return result
 
     @staticmethod
     def _split_shootout_shots(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -883,6 +914,7 @@ class DataService:
                 for metric in ranking_metrics
                 if metric in frame.columns
             },
+            "shot_breakdowns": self._edition_shot_breakdowns(year) if available else {},
             "items": self._records(frame),
             "notice": None if available else "Dados de times ausentes.",
         }
@@ -943,6 +975,7 @@ class DataService:
             "year": year,
             "available": available,
             "filters": filters,
+            "shot_breakdowns": self._edition_shot_breakdowns(year),
             "summary": {
                 "players": int(frame["player_name"].nunique())
                 if "player_name" in frame.columns
@@ -1472,7 +1505,7 @@ class DataService:
         momentum/`_generic_stats_comparison`) and `pressure_events` (the
         matplotlib pressure map, phase E5) so both read `under_pressure`/
         `duel_type` the same way instead of re-deriving them from `payload`."""
-        match_events = self._gold_substrate_frame(year, "match_events")
+        match_events = self._gold_substrate_frame(year, "match_events", match_id)
         if match_events.empty or "match_id" not in match_events.columns:
             return []
         # `under_pressure` (Pass only) / `duel_type` (Duel only) ride inside
@@ -1555,7 +1588,7 @@ class DataService:
             if shot.get("is_goal")
         ]
 
-        match_players = self._gold_substrate_frame(year, "match_players")
+        match_players = self._gold_substrate_frame(year, "match_players", match_id)
         players: list[dict[str, Any]] = []
         mine = match_players.iloc[0:0]
         if not match_players.empty and "match_id" in match_players.columns:

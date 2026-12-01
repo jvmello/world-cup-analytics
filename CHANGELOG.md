@@ -202,6 +202,47 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   trocar de rota (caía no `<body>`); `aria-busy` não é mais liberado por uma navegação já
   substituída; a tela "Edição não disponível" é `role="status"`.
 
+### Fase 4 da auditoria UI/UX (2026-12-01) — novas visualizações
+- **Produção por posição virou um campinho com mapa de calor**: as 14 posições do produto no lugar em que jogam
+  (Goleiro, Zagueiro, Lateral e Ala esq./dir., Volante, Meio-campista central, Meia lateral esq./dir., Meia
+  ofensivo, Ponta esq./dir. e Atacante — centroavante e segundo atacante são uma zona só). A intensidade da bolha
+  é a produção da posição (por 90 minutos, ou total) na métrica escolhida; o ranking ao lado traz os nomes
+  completos, o número de jogadores e serve de alternativa em texto. Funções que a fonte não diz o lado (o 2026
+  costuma trazer só "Lateral"/"Ponta") aparecem nos dois flancos com anel tracejado e nota explicando.
+  Calculado no front a partir de `items`, para todas as edições.
+- **Donut para estatísticas com poucos rótulos**: `donutChart` substitui o antigo `pieChart` (que estava sem uso);
+  `breakdownChart` usa donut até 5 rótulos (parte do corpo, situação com poucos tipos) e mantém a lista de barras
+  acima disso. A legenda mantém valor absoluto e percentual. Valem para "Perfil das finalizações" (Jogadores),
+  "Perfil coletivo" (Seleções) e o detalhamento do jogador. As edições StatsBomb passaram a enviar
+  `shot_breakdowns` em `players` e `teams` (só tempo de jogo, sem a disputa de pênaltis) — antes só o 2026 tinha.
+  O teste que protegia "barras no lugar de pizza" (spec 011/012) foi atualizado a esta decisão.
+- **Jogador por jogo (detalhe da partida)**: "Detalhamento da atuação" com as estatísticas agrupadas (Passes,
+  Condução e progressão, Defesa, Ataque, Goleiro — cada número só aparece se a fonte tem) e donuts de passes
+  certos×errados (e duelos ganhos×perdidos quando existem); e um **mapa de calor das ações em campo** (grade
+  40×27 suavizada, com texto alternativo por terço do campo), alternável com o mapa de ações individuais, com
+  filtro por tipo (todas, passes, conduções, ações defensivas).
+
+### Fase 3 da auditoria UI/UX (2026-12-01) — performance
+- **Detalhe de partida StatsBomb: de ~5,4 s para ~0,9 s** (medido dentro do container, Postgres real). A causa
+  era `substrate_rows` carregando **todos** os ~155 mil `match_events` da edição (3 s no banco + 2 s só montando
+  `RealDictRow`) para ficar com algumas centenas de uma partida. Agora `substrate_rows(year, table, match_id=…)`
+  filtra no SQL (as chaves primárias já começam por `(edition_year, match_id, …)`), usa cursor simples + `zip` no
+  lugar de `RealDictCursor`, e as tabelas pequenas da edição (`matches`, `players_agg`, `teams_agg`, `standings`,
+  `match_players`, `match_shots`…) têm cache de 60 s (`GOLD_SUBSTRATE_TTL_SECONDS`). `match_events` nunca é lido
+  inteiro. Doubles de teste sem o parâmetro continuam funcionando.
+- **Compressão**: `GZipMiddleware` (≥ 1 KB) — o detalhe de uma partida cai de 1,9 MB para ~170 KB na rede, `app.js`
+  e `styles.css` de ~720 KB para uma fração. Se o Caddy também comprimir, ele só pula o que já vem comprimido.
+- **Estáticos revalidáveis**: `Cache-Control: no-cache` (com ETag/Last-Modified do `StaticFiles`) no lugar de
+  `no-store` — um deploy continua valendo na hora, mas um `app.js`/`styles.css` inalterado vira um 304. O HTML
+  da SPA segue `no-store`.
+- **Mapa de pressão (PNG)**: cache LRU em memória (48 imagens) por edição+partida — a repetição cai de 4–6 s para
+  ~20 ms; menos níveis de KDE e 120 dpi (136 KB em vez de 272 KB, render ~33% mais rápido); `width`/`height`
+  no `<img>` reservam o espaço e acabam com o salto de layout (CLS 0,129); a URL usa o `match_key`, não o id bruto.
+- **`/api/editions/2026/players`: de 73 MB para ~15 MB** (antes da compressão). `leaders` (7 rankings, até 1.036
+  jogadores cada) e `scatter` repetiam a linha completa de ~100 campos de cada jogador (45 MB + 14 MB); agora
+  guardam só identidade, posição e os números de cabeçalho (`_PLAYER_SLIM_KEYS`) e `items` continua com tudo — a
+  página de Jogadores do SPA lê apenas `items`. **Requer rebuild do gold 2026.**
+
 ### Fase 2 da auditoria UI/UX (2026-12-01) — padronização entre edições
 - **Rótulo da Copa sempre visível**: "Copa do Mundo Feminina" ou "Copa do Mundo Masculina" no topo de
   toda edição (antes só a feminina tinha selo), no kicker das páginas e no seletor ("2023 · Feminina",

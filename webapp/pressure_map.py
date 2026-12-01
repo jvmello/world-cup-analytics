@@ -46,7 +46,7 @@ def render_pressure_map_png(home_team: str | None, away_team: str | None, pressu
                 ax=ax,
                 cmap=cmap,
                 fill=True,
-                levels=100,
+                levels=40,
                 thresh=0.02,
                 alpha=0.85,
                 zorder=1,
@@ -56,6 +56,6 @@ def render_pressure_map_png(home_team: str | None, away_team: str | None, pressu
     fig.patch.set_facecolor(_BG)
     fig.tight_layout()
     buffer = io.BytesIO()
-    fig.savefig(buffer, format="png", dpi=140, facecolor=_BG)
+    fig.savefig(buffer, format="png", dpi=120, facecolor=_BG)
     plt.close(fig)
     return buffer.getvalue()
