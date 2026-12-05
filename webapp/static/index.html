@@ -42,17 +42,16 @@
         <label for="edition-select">Edição</label>
         <span id="edition-select-hint" class="sr-only">Ao escolher uma edição, a página muda para ela.</span>
         <div class="select-wrap">
-          <select id="edition-select" aria-describedby="edition-select-hint coverage-line">
+          <select id="edition-select" aria-describedby="edition-select-hint">
             <option value="2026">2026</option>
           </select>
         </div>
-        <span class="competition-badge" id="competition-badge" hidden></span>
+        <div class="edition-notice" id="edition-notice" hidden>
+          <span>Novas edições disponíveis!</span>
+          <button type="button" id="edition-notice-close" aria-label="Fechar o aviso de novas edições">×</button>
+        </div>
       </div>
 
-      <div class="coverage" id="coverage-line" aria-live="polite" hidden>
-        <span class="status-dot" aria-hidden="true"></span>
-        <span id="coverage-text"></span>
-      </div>
     </div>
 
     <div class="nav-layer">

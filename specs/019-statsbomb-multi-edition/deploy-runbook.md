@@ -116,7 +116,7 @@ crontab /tmp/crontab.bak
 
 ## Pontos de atenção (já conhecidos)
 
-* **Logo StatsBomb (licença, cláusula 1.4):** baixe o logo oficial no Media Pack (https://statsbomb.com/media-pack/) e salve como `webapp/static/statsbomb-logo.svg` (ou `.png`) ANTES do deploy — o app só o exibe se o arquivo existir (rodapé das edições StatsBomb e `/about`). Sem o arquivo, só o crédito em texto.
+* **Logo StatsBomb (licença, cláusula 1.4):** baixe o logo oficial no Media Pack (https://statsbomb.com/media-pack/) e salve como `webapp/static/statsbomb-logo.png` (ou `.svg`/`.jpg`) ANTES do deploy — o app só o exibe se o arquivo existir (rodapé das edições StatsBomb e `/about`). Sem o arquivo, só o crédito em texto.
 * **2018:** a numeração dos 16 jogos simultâneos das rodadas finais segue a ordem da StatsBomb (decisão tomada).
 * O primeiro PNG de pressão após subir o container leva ~3–4 s (import do matplotlib); depois fica em cache de memória.
 * `GOLD_SUBSTRATE_TTL_SECONDS` (padrão 60) controla o cache das tabelas pequenas; após um rebuild, até 1 min de defasagem.

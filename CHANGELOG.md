@@ -6,7 +6,40 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
 
 ## Não lançado
 
+### Removido (2026-12-05)
+- Menu e página "Finalizações e xG" (mostrava uma partida isolada por vez); o
+  endpoint `/api/editions/{ano}/shots` e a capability `shots` continuam. O selo
+  "Copa do Mundo Masculina/Feminina" e a linha "Arquivo da Copa do Mundo …" saíram
+  do cabeçalho (o seletor já diz a edição; o rótulo segue no topo de cada página).
+
 ### Adicionado
+- Logo oficial da StatsBomb instalada em `webapp/static/statsbomb-logo.png` (PNG com
+  transparência fornecido pelo dono; reduzido de 5885 para 1400 px de largura, só
+  escala). Aparece no rodapé das edições StatsBomb e em `/about`, sempre sobre uma
+  placa branca e alinhada ao texto; o catálogo também aceita `.svg` e `.jpg`.
+- Aviso dispensável "Novas edições disponíveis!" ao lado do seletor de edição
+  (`index.html`/`app.js`): fechar grava no navegador a lista de edições já vistas
+  (`wc.editions-notice-dismissed`), então só volta quando surgir uma edição nova.
+- Gráficos de comparação (Jogadores e Seleções) ganharam rótulos nas pontas dos
+  eixos, por métrica ("← menos gols" / "mais gols →"; em "xG cedido" e
+  "finalizações sofridas" a ponta boa é a de baixo e fica em destaque). A nota
+  que ficava numa coluna estreita à direita das abas só aparece onde explica algo
+  que os eixos não dizem (linha de referência, leitura de canto) e foi para uma
+  linha própria.
+- Perfil de criação preenche a largura: até quatro listas Top 8 (passes para
+  finalização, xA, cruzamentos **ou** passes progressivos conforme a edição,
+  assistências). Rankings de jogadores e de seleções mostram todas as métricas da
+  categoria em grade de 3 colunas, sem o seletor de métrica.
+- 9 bandeiras que faltavam (Chile, China, Irlanda, Itália, Jamaica, Filipinas,
+  Tailândia, Vietnã, Zâmbia; SVGs de `hjnilsson/country-flags`, domínio público)
+  e um teste que falha se qualquer país conhecido pela UI ficar sem bandeira ou
+  cor de seleção.
+- Linhas de jogadores das edições StatsBomb passam a trazer, derivados das
+  colunas existentes (`DataService._derive_player_rates`, sem tocar na ingestão):
+  conversão, xG por finalização, gols − xG, métricas por 90 e ações defensivas.
+  Antes, "Finalizações × Conversão", "Gols por 90 × xG por 90" e os rankings
+  "Por 90"/"Conversão" apareciam vazios nas Copas passadas. A aba "Duelos × %
+  ganhos" some quando a edição não tem duelos perdidos (a StatsBomb não traz).
 - Skins refeitos de 2018, 2019 e 2023 a partir das referências visuais enviadas
   (`styles.css`): **2018** passa a usar o vermelho da barra de placar da
   transmissão (`#8a0000`) e texto branco (aba ativa em faixa vermelha, pílula do
@@ -181,6 +214,9 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   entrar em qualquer busca de candidato.
 
 ### Corrigido (auditoria UI/UX de 2026-11-30 — Fase 1; requer rebuild do gold das edições StatsBomb)
+- "Caminho do mata-mata" (Home) mostra o placar das partidas encerradas no lugar
+  de "Encerrado" repetido em toda linha, e os pênaltis ganham o placar da
+  disputa ("Inglaterra nos pênaltis (4–3)").
 - Cabeçalho do card de partida mostrava "FINALENCERRADO" colado nas edições
   que não são a 2026 (fase e situação são elementos irmãos sem espaço no HTML);
   `.score-meta > span` agora tem respiro e quebra de linha.
@@ -240,7 +276,7 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   rodapé e definição (hover) nos rótulos que carregam o termo (correspondência no início de rótulos curtos, nunca em prosa).
 - **Atribuição StatsBomb**: a licença (cláusula 1.4) exige o **logo oficial**, que vem do Media Pack da StatsBomb (portal
   interativo — não dá para baixar por script e não foi imitado). O encaixe está pronto: solte `statsbomb-logo.svg` (ou
-  `.png`) em `webapp/static/`; `/api/editions` passa a trazer `assets.statsbomb_logo` e o logo aparece no rodapé das
+  `.png`/`.jpg`) em `webapp/static/`; `/api/editions` passa a trazer `assets.statsbomb_logo` e o logo aparece no rodapé das
   edições StatsBomb e em `/about`, sobre uma placa branca. Sem o arquivo nada é desenhado (e não há 404 no console).
 
 ### Fase 4 da auditoria UI/UX (2026-12-01) — novas visualizações

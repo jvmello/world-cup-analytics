@@ -318,11 +318,11 @@ def create_app(
     app.get("/api/health")(lambda: {"status": "ok", "default_year": DEFAULT_EDITION, "version": __version__})
     def editions_catalog() -> dict[str, Any]:
         # `assets.statsbomb_logo`: URL of the official StatsBomb logo IF the file was dropped into
-        # webapp/static/ (statsbomb-logo.svg or .png). The licence (clause 1.4) requires the logo next to
+        # webapp/static/ (statsbomb-logo.svg, .png or .jpg). The licence (clause 1.4) requires the logo next to
         # StatsBomb data; the file itself comes from StatsBomb's Media Pack and is not generated here.
         logo = None
         if static_dir is not None:
-            for extension in ("svg", "png"):
+            for extension in ("svg", "png", "jpg", "jpeg"):
                 if (Path(static_dir) / f"statsbomb-logo.{extension}").is_file():
                     logo = f"/static/statsbomb-logo.{extension}"
                     break

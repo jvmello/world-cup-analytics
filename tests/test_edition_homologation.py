@@ -40,6 +40,23 @@ def test_homologated_edition_has_its_own_style_and_full_match_count(year: int) -
     assert year in EXPECTED_MATCHES, f"{year} is homologated but has no EXPECTED_MATCHES total"
 
 
+def test_every_team_known_to_the_ui_has_a_flag_asset() -> None:
+    """Every country in countryMeta must have its SVG in static/flags/ and be listed in
+    availableFlagCodes; otherwise the UI degrades to a text badge ("ITA", "JAM") — which is what the
+    2019/2023 pages showed for nine teams until 2026-12-05."""
+    source = (STATIC / "app.js").read_text(encoding="utf-8")
+    meta_block = source[source.index("const countryMeta"):source.index("const availableFlagCodes")]
+    meta_codes = set(re.findall(r'"[^"]+":\s*\["[^"]+",\s*"([a-z]{3})"\]', meta_block))
+    available = set(re.findall(r'"([a-z]{3})"', source[source.index("const availableFlagCodes"):source.index("const teamColors")]))
+    files = {path.stem for path in (STATIC / "flags").glob("*.svg")}
+    assert meta_codes, "countryMeta not parsed"
+    assert not meta_codes - available, f"countries without a flag in availableFlagCodes: {sorted(meta_codes - available)}"
+    assert not available - files, f"availableFlagCodes lists codes with no SVG file: {sorted(available - files)}"
+    colors_block = source[source.index("const teamColors"):source.index("const rawTeamName")]
+    team_colour_codes = set(re.findall(r"\b([a-z]{3}):\s*\"#", colors_block))
+    assert not meta_codes - team_colour_codes, f"countries without a team colour: {sorted(meta_codes - team_colour_codes)}"
+
+
 def test_partial_historical_editions_are_not_homologated() -> None:
     for year in (1958, 1962, 1970, 1974, 1986, 1990):
         assert year not in HOMOLOGATED_EDITIONS

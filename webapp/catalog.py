@@ -157,8 +157,8 @@ def edition_catalog(
             menus = [{"id": key, "label": label} for key, label in COMMON_MENUS]
             if has_gold_substrate:
                 menus.append({"id": "profile", "label": "Perfil"})
-            if capabilities["shots"]:
-                menus.append({"id": "shots", "label": "Finalizações e xG"})
+            # "Finalizações e xG" (menu `shots`) saiu do menu em 2026-12-05: a página mostrava uma partida
+            # isolada por vez. O endpoint /api/editions/{ano}/shots e a capability `shots` continuam.
             if capabilities["official_metrics"]:
                 menus.append(
                     {"id": "official_metrics", "label": "Métricas oficiais"}

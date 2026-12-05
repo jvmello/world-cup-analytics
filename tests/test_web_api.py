@@ -853,12 +853,13 @@ def test_shot_breakdown_charts_use_donuts_for_few_labels_and_bars_for_many() -> 
 
 
 def test_creation_profile_lists_sort_descending_by_metric() -> None:
-    """Regression: playerCreationProfile()'s two Top-8 lists (key_passes, accurate_crosses)
-    filtered eligible players but never sorted them before handing off to horizontalBars(), which
-    does not sort internally (it trusts the caller) — so a player with fewer key_passes could
+    """Regression: playerCreationProfile()'s Top-8 lists (key_passes, xa, crosses, progressive passes,
+    assists) filtered eligible players but never sorted them before handing off to horizontalBars(),
+    which does not sort internally (it trusts the caller) — so a player with fewer key_passes could
     appear above one with more (e.g. Haaland with 3 above Mbappé with 6)."""
     app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
-    body = app_js[app_js.index("function playerCreationProfile("):app_js.index("function playerCreationProfile(") + 700]
+    start = app_js.index("function playerCreationProfile(")
+    body = app_js[start:app_js.index("function analysisTableDisclosure(", start)]
     assert ".sort((left, right) => number(right[metric]) - number(left[metric]))" in body
     # horizontalBars() itself doesn't sort — confirms callers must pre-sort, as playerCreationProfile now does
     horizontal_bars_body = app_js[app_js.index("function horizontalBars("):app_js.index("function horizontalBars(") + 600]
@@ -949,9 +950,15 @@ def test_players_page_adds_goalkeeper_tab_qualified_toggle_and_new_charts() -> N
 
     # 6: new creation profile block mirroring the shot-breakdown two-column structure
     assert "function playerCreationProfile(" in app_js
-    creation_body = app_js[app_js.index("function playerCreationProfile("):app_js.index("function playerCreationProfile(") + 700]
+    creation_start = app_js.index("function playerCreationProfile(")
+    creation_body = app_js[creation_start:app_js.index("function analysisTableDisclosure(", creation_start)]
     assert "key_passes" in creation_body
     assert "accurate_crosses" in creation_body
+    # 2026-12-05: fills the width — up to four lists, using whichever the edition has data for
+    # (StatsBomb has no crosses, TheStatsAPI no progressive passes) instead of one half-empty card.
+    for metric in ("xa", "progressive_passes", "assists"):
+        assert f'"{metric}"' in creation_body
+    assert ".slice(0, 4)" in creation_body
     assert '"Perfil de criação"' in app_js
 
 
@@ -1265,11 +1272,11 @@ def test_matches_frontend_is_a_compact_public_calendar() -> None:
     styles = (root / "styles.css").read_text(encoding="utf-8")
     matches_surface = app_js[
         app_js.index("function matchStageLabel"):
-        app_js.index("function renderShots")
+        app_js.index("function renderOfficialMetrics")
     ]
     render = app_js[
         app_js.index("function renderMatches"):
-        app_js.index("function renderShots")
+        app_js.index("function renderOfficialMetrics")
     ]
 
     for function_name in (
@@ -2259,17 +2266,18 @@ def test_home_agenda_placeholder_matches_use_ellipsis_not_overlap() -> None:
 def test_home_summary_cards_stay_neutral_and_bracket_avoids_score_duplication() -> None:
     """Regression: "Resumo da edição" metric cards (Partidas, Encerrados, Gols...) had a
     per-item colored top border (nth-child rainbow) even though they're neutral metric
-    categories, not competition groups with their own identity. And "Caminho do mata-mata"
-    duplicated the exact score already shown by "Quem avançou" for the same recently-decided
-    matches — it must stay purely structural (matchup + kickoff time/status)."""
+    categories, not competition groups with their own identity. "Caminho do mata-mata" used to
+    stay purely structural (no score) to avoid repeating "Quem avançou"; since 2026-12-05 a
+    FINISHED match shows its score in the middle (a bare "Encerrado" on every row of a past
+    Copa said nothing) — as plain score text, never the hero-only score pill."""
     styles = (Path(__file__).parents[1] / "webapp/static/styles.css").read_text(encoding="utf-8")
     app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
 
     assert "home-summary-metric:nth-child" not in styles
 
     bracket_match = app_js[app_js.index("function homeBracketMatch("):app_js.index("function homePulse(")]
-    assert "scorePill" not in bracket_match
-    assert "hasScore" not in bracket_match
+    assert "scorePill" not in bracket_match  # the pill stays reserved for the match hero
+    assert "scoreText(" in bracket_match
     assert "home-bracket-center" in bracket_match
 
 
@@ -3912,6 +3920,24 @@ def test_catalog_reports_the_statsbomb_logo_only_when_the_file_exists(tmp_path: 
     client = TestClient(create_app(data_root=data_root, static_dir=static_dir))
     assert client.get("/api/editions").json()["assets"] == {"statsbomb_logo": "/static/statsbomb-logo.svg"}
 
+    # a JPEG dropped in by hand is accepted too (the Media Pack ships rasters as well); SVG wins when both exist
+    (static_dir / "statsbomb-logo.svg").unlink()
+    (static_dir / "statsbomb-logo.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+    client = TestClient(create_app(data_root=data_root, static_dir=static_dir))
+    assert client.get("/api/editions").json()["assets"] == {"statsbomb_logo": "/static/statsbomb-logo.jpg"}
+
+
+def test_shipped_statsbomb_logo_is_cropped_to_the_mark() -> None:
+    """The footer shows the logo 22 px tall: a raster saved with the Media Pack's wide white margins would render as
+    a speck. If a logo file is shipped, its aspect ratio must be that of the wordmark (about 7:1), not of a canvas."""
+    from PIL import Image
+
+    static = Path(__file__).parents[1] / "webapp/static"
+    shipped = [path for ext in ("png", "jpg", "jpeg") if (path := static / f"statsbomb-logo.{ext}").is_file()]
+    for path in shipped:
+        with Image.open(path) as image:
+            assert image.width / image.height >= 5, f"{path.name} still has big margins: {image.size}"
+
 
 def test_pending_items_glossary_dense_chart_a11y_modal_drawer_and_minutes_are_wired() -> None:
     """Pending items closed on 2026-12-01: glossary of abbreviations, accessibility of dense SVG charts, a real
@@ -3948,3 +3974,114 @@ def test_pending_items_glossary_dense_chart_a11y_modal_drawer_and_minutes_are_wi
     # StatsBomb logo slot: shown only when the API reports the file
     logo = app_js[app_js.index("function statsBombLogo("):app_js.index("function pageHead(")]
     assert "state.assets?.statsbomb_logo" in logo
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-05: comparison-map hints, full-width ranking/creation grids, header cleanup,
+# bracket scores, "Finalizações e xG" page removed, StatsBomb derived rates.
+# ---------------------------------------------------------------------------
+
+
+def _static(name: str) -> str:
+    return (Path(__file__).parents[1] / "webapp/static" / name).read_text(encoding="utf-8")
+
+
+def test_scatter_charts_label_the_axis_extremes_per_metric() -> None:
+    app_js = _static("app.js")
+    assert "function scatterAxisHints(" in app_js
+    # every scatter goes through the helper: player gols×xG, the generic analysis plot and the team xG plot
+    assert app_js.count("scatterAxisHints(svg,") == 4  # the definition + 3 call sites
+    # each player mode and each team mode declares what "less"/"more" means on its axes
+    for mode in ("creation", "volume", "shot_efficiency", "duels", "per90"):
+        block = app_js[app_js.index(f"    {mode}: {{"):]
+        assert "hints:" in block[:900], mode
+    # where the good end is the LOW end (conceding less) the hint says so, instead of assuming "more is better"
+    assert 'better: "low"' in app_js
+    assert ".chart-axis-hint.is-better" in _static("styles.css")
+
+
+def test_comparison_note_only_shows_where_it_adds_information() -> None:
+    app_js, styles = _static("app.js"), _static("styles.css")
+    body = app_js[app_js.index("function playerComparisonMap("):app_js.index("function playerOverviewExperience(")]
+    assert "description.hidden = !active.description" in body
+    # redundant one-liners were dropped; the toolbar holds only the tabs now (no narrow right-hand column)
+    assert "Eficiência em disputas físicas" not in app_js
+    assert "[tabs]), description, host]" in body
+    assert "body .comparison-note[hidden]" in styles
+    # modes without the data their axis needs disappear instead of rendering an empty/misleading chart
+    assert "player.duels_lost) !== null" in body
+
+
+def test_rankings_and_creation_profile_fill_the_width() -> None:
+    app_js, styles = _static("app.js"), _static("styles.css")
+    players = app_js[app_js.index("function playerRankingExplorer("):app_js.index("function analysisChartPanel(")]
+    teams = app_js[app_js.index("function teamRankingExplorer("):app_js.index("const STAGE_FILTER_ORDER")]
+    for body in (players, teams):
+        assert 'aria-label": "Métrica do ranking"' not in body  # no single-metric select any more
+        assert "analysisRankingPanels(" in body and "available" in body
+    assert "player-ranking-single" not in app_js and "team-ranking-single" not in app_js
+    assert "body .analysis-ranking-explorer .analysis-ranking-grid {\n  grid-template-columns: repeat(3" in styles
+    assert 'creation-grid[data-count="3"]' in styles
+
+
+def test_header_has_no_competition_badge_or_coverage_line() -> None:
+    index, app_js, styles = _static("index.html"), _static("app.js"), _static("styles.css")
+    for token in ("competition-badge", "coverage-line", "coverage-text"):
+        assert token not in index and token not in app_js and token not in styles, token
+    assert 'aria-describedby="edition-select-hint"' in index
+    # the "Copa do Mundo Masculina/Feminina" label still tops every page
+    assert "competitionName(state.edition)" in app_js
+
+
+def test_home_bracket_shows_the_score_for_finished_matches() -> None:
+    app_js = _static("app.js")
+    body = app_js[app_js.index("function homeBracketMatch("):app_js.index("function homePulse(")]
+    assert 'hasScore && status === "Encerrado"' in body
+    assert "scoreText(match.home_score, match.away_score" in body
+    assert "penaltyScore" in body  # "Inglaterra nos pênaltis (4–3)"
+
+
+def test_shots_page_is_gone_from_the_menu_and_the_frontend(tmp_path: Path) -> None:
+    app_js = _static("app.js")
+    assert "function renderShots(" not in app_js and "shots: renderShots" not in app_js
+    assert "Finalizações e xG" not in app_js
+    catalog_src = (Path(__file__).parents[1] / "webapp/catalog.py").read_text(encoding="utf-8")
+    assert '"label": "Finalizações e xG"' not in catalog_src
+
+
+def test_statsbomb_player_rows_get_derived_rates() -> None:
+    from webapp.data_service import DataService
+
+    frame = pd.DataFrame([
+        {"player_name": "A", "minutes_played": "180", "goals": "2", "assists": "1", "xg": "1.5", "xa": "0.5",
+         "shots": "4", "key_passes": "3", "tackles": "2", "interceptions": "1", "clearances": "0", "saves": "0"},
+        {"player_name": "B", "minutes_played": "0", "goals": "0", "assists": "0", "xg": "0", "xa": "0",
+         "shots": "0", "key_passes": "0", "tackles": "0", "interceptions": "0", "clearances": "0", "saves": "0"},
+    ])
+    out = DataService._derive_player_rates(frame)
+    first, second = out.iloc[0], out.iloc[1]
+    assert first["shot_conversion"] == 50.0
+    assert first["xg_per_shot"] == 0.38
+    assert first["goals_minus_xg"] == 0.5
+    assert first["goals_per_90"] == 1.0 and first["xg_per_90"] == 0.75
+    assert first["goal_involvements_per_90"] == 1.5
+    assert first["defensive_actions"] == 3.0 and first["defensive_actions_per_90"] == 1.5
+    # no minutes / no shots -> undefined rate, never a division by zero or a fake 0
+    assert pd.isna(second["goals_per_90"]) and pd.isna(second["shot_conversion"])
+    # columns the source already has are never overwritten
+    kept = DataService._derive_player_rates(frame.assign(goals_per_90=99))
+    assert (kept["goals_per_90"] == 99).all()
+    assert DataService._derive_player_rates(pd.DataFrame()).empty
+
+
+def test_edition_notice_is_a_dismissible_hint_next_to_the_select() -> None:
+    index, app_js, styles = _static("index.html"), _static("app.js"), _static("styles.css")
+    notice = index[index.index('id="edition-notice"'):index.index("</div>", index.index('id="edition-notice"'))]
+    assert "Novas edições disponíveis!" in notice and "hidden" in index[index.index('id="edition-notice"') - 40:index.index('id="edition-notice"') + 40]
+    assert 'aria-label="Fechar o aviso de novas edições"' in notice
+    # sits inside the edition control, right after the select
+    assert index.index('id="edition-select"') < index.index('id="edition-notice"') < index.index('class="nav-layer"')
+    # dismissal is remembered per list of editions, so a newly added edition shows the hint again
+    assert "EDITION_NOTICE_STORAGE_KEY" in app_js and "editionNoticeSignature" in app_js
+    assert "state.editions.length < 2" in app_js
+    assert ".edition-notice[hidden] { display: none; }" in styles

@@ -960,6 +960,56 @@ class DataService:
             "notice": None if available else "Dados de times ausentes.",
         }
 
+    # Per-90 and ratio columns that the TheStatsAPI builder ships precomputed (2026) but the StatsBomb
+    # substrate does not store. The comparison map, the "Por 90" rankings and "Conversão" read them, so
+    # without these the StatsBomb editions showed empty tabs ("Comparação indisponível"). Derived only from
+    # columns the row already has — no new ingestion — and never overwriting a column that exists.
+    _PER_90_SOURCES = {
+        "goals_per_90": "goals",
+        "assists_per_90": "assists",
+        "xg_per_90": "xg",
+        "xa_per_90": "xa",
+        "shots_per_90": "shots",
+        "key_passes_per_90": "key_passes",
+        "defensive_actions_per_90": "defensive_actions",
+        "saves_per_90": "saves",
+        "goal_involvements_per_90": "goal_involvements",
+    }
+
+    @classmethod
+    def _derive_player_rates(cls, frame: pd.DataFrame) -> pd.DataFrame:
+        if frame.empty:
+            return frame
+        frame = frame.copy()
+
+        def numeric(column: str) -> pd.Series | None:
+            return pd.to_numeric(frame[column], errors="coerce") if column in frame.columns else None
+
+        def put(name: str, values: pd.Series | None) -> None:
+            if values is not None and name not in frame.columns:
+                frame[name] = values.round(2)
+
+        goals, assists, xg, shots = numeric("goals"), numeric("assists"), numeric("xg"), numeric("shots")
+        tackles, interceptions, clearances = numeric("tackles"), numeric("interceptions"), numeric("clearances")
+        with_shots = shots.where(shots > 0) if shots is not None else None
+        if goals is not None and with_shots is not None:
+            put("shot_conversion", goals / with_shots * 100)
+        if xg is not None and with_shots is not None:
+            put("xg_per_shot", xg / with_shots)
+        if goals is not None and xg is not None:
+            put("goals_minus_xg", goals - xg)
+        if goals is not None and assists is not None:
+            put("goal_involvements", goals + assists)
+        if tackles is not None and interceptions is not None and clearances is not None:
+            put("defensive_actions", tackles + interceptions + clearances)
+        minutes = numeric("minutes_played")
+        if minutes is not None:
+            played = minutes.where(minutes > 0)
+            for name, source in cls._PER_90_SOURCES.items():
+                values = numeric(source) if source in frame.columns else None
+                put(name, values / played * 90 if values is not None else None)
+        return frame
+
     def players(self, year: int) -> dict[str, Any]:
         if self._gold_cutover_active(year):
             return self._gold_or_unavailable(
@@ -972,7 +1022,7 @@ class DataService:
             if payload is not None:
                 return payload
             return self.thestatsapi.players(year)
-        frame = self.players_frame(year)
+        frame = self._derive_player_rates(self.players_frame(year))
         available = not frame.empty
         leader_metrics = (
             "goals",
