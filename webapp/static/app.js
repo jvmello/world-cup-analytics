@@ -371,7 +371,8 @@
     els.footerSource.replaceChildren(
       ...(isStatsBomb
         ? [
-            node("span", { text: "Dados: " }),
+            statsBombLogo(),
+            node("span", { text: " Dados: " }),
             node("a", { href: "https://github.com/statsbomb/open-data", target: "_blank", rel: "noopener", text: "StatsBomb Open Data" }),
             node("span", { text: ". Uso não comercial, sob os " }),
             node("a", { href: "https://github.com/statsbomb/open-data/blob/master/LICENSE.pdf", target: "_blank", rel: "noopener", text: "termos da StatsBomb" }),
@@ -379,6 +380,8 @@
           ]
         : [node("span", { text: "Créditos, fontes e metodologia na página " })]),
       node("a", { href: "/about", text: "Sobre" }),
+      node("span", { text: " · " }),
+      node("a", { href: "/about#glossario", text: "Glossário de siglas" }),
       node("span", { text: "." }),
     );
     renderNav();
@@ -413,6 +416,14 @@
         skeleton.append(node("p", { class: "loading-slow-note", role: "status", text: "Ainda carregando — esta tela tem muitos dados e pode demorar mais um pouco." }));
       }
     }, 5000);
+  }
+
+  // StatsBomb's licence (clause 1.4) asks for their official logo wherever their data is shown, not just a text
+  // link. The file is supplied by the owner (Media Pack); the API tells us whether it exists, so nothing is drawn
+  // (and nothing 404s) until it does. White plate: the logo's own colours stay untouched on any skin.
+  function statsBombLogo() {
+    const source = state.assets?.statsbomb_logo;
+    return source ? node("img", { class: "statsbomb-logo", src: source, alt: "StatsBomb", height: 22 }) : null;
   }
 
   function pageHead(kicker, title, description) {
@@ -768,6 +779,11 @@
   function minuteLabel(goal) {
     return `${formatValue(goal.minute)}${goal.extra_time ? `+${goal.extra_time}` : ""}'`;
   }
+  // The minute exactly as a match sheet writes it. StatsBomb rows arrive with `minute_label` already computed
+  // by the API (the minute in progress, "45+2'" for stoppage); 2026 rows use `minute` + `extra_time`.
+  function clockLabel(item) {
+    return item?.minute_label || minuteLabel(item || {});
+  }
 
   function section(title, meta, content, className = "", id = null) {
     return node("section", { class: `section ${className}`.trim(), id }, [
@@ -1074,7 +1090,112 @@
     if (chartTooltipNode) return chartTooltipNode;
     chartTooltipNode = node("div", { class: "chart-tooltip", role: "tooltip" });
     document.body.append(chartTooltipNode);
+    // WCAG 1.4.13: extra content that appears on hover/focus must be dismissable without moving the pointer.
+    document.addEventListener("keydown", event => { if (event.key === "Escape") chartTooltipNode.classList.remove("is-visible"); });
     return chartTooltipNode;
+  }
+
+  // ---- Glossary of the abbreviations/terms the UI uses (xG, xA, PPDA...). One list drives three things: the
+  // "Glossário" section on /about, a hover/long-press definition (title) on the labels that carry the term, and
+  // the footer link. Matching is anchored to the START of a short, leaf label, so prose is never rewritten.
+  const GLOSSARY = [
+    { term: "xGA / xG cedido", pattern: /^(xGA\b|xG cedido)/i, definition: "xG das finalizações que a equipe permitiu ao adversário: a qualidade das chances que ela cedeu. Quanto menor, melhor a defesa." },
+    { term: "Gols − xG", pattern: /^(gols\s*[−–-]\s*xG|saldo de xG|diferença de xG)/i, definition: "Diferença entre o que foi feito e o esperado. Em Gols − xG, positivo significa que o jogador ou a equipe finalizou acima do esperado; o saldo de xG é o xG criado menos o xG cedido." },
+    { term: "xG (gols esperados)", pattern: /^(xG\b|gols esperados)/i, definition: "Gols esperados: a probabilidade (de 0 a 1) de uma finalização virar gol, estimada pela qualidade da chance — posição, parte do corpo, tipo de jogada. Somar o xG de uma equipe mostra quantos gols ela 'deveria' ter feito." },
+    { term: "xA (assistências esperadas)", pattern: /^(xA\b|assistências esperadas)/i, definition: "Assistências esperadas: a soma do xG das finalizações que nasceram de passes do jogador. Mede a qualidade das chances que ele cria, mesmo quando o companheiro não converte." },
+    { term: "PPDA", pattern: /^PPDA\b/i, definition: "Passes permitidos por ação defensiva: quantos passes o adversário completa na sua zona de construção para cada ação defensiva da equipe no campo de ataque. Quanto menor, mais intensa é a pressão sobre a saída de bola." },
+    { term: "Contrapressão", pattern: /^contrapress/i, definition: "Pressão imediata logo depois de perder a bola, para recuperá-la antes de o adversário se organizar para atacar." },
+    { term: "Pressões", pattern: /^pressões\b/i, definition: "Ações de aproximação do jogador que está com a bola, para forçar o erro ou recuperar a posse." },
+    { term: "Passes progressivos", pattern: /^(passes progressivos|conduções progressivas|progressão)/i, definition: "Passes e conduções que avançam pelo menos cerca de 9 metros em direção ao gol adversário ou que levam a bola para o terço final do campo." },
+    { term: "Passes para finalização", pattern: /^(passes para finalização|passes-chave|passes chave)/i, definition: "Passes que deram origem diretamente a uma finalização do companheiro." },
+    { term: "Passes sob pressão", pattern: /^passes sob pressão/i, definition: "Passes feitos com um adversário pressionando o jogador; o percentual mostra quantos deles foram certos." },
+    { term: "Influência", pattern: /^influência\b/i, definition: "Nota de 0 a 100 calculada por este produto a partir das estatísticas da partida, comparando o jogador com outros da mesma função. Não é a nota da fonte dos dados." },
+    { term: "Conversão", pattern: /^conversão/i, definition: "Percentual de finalizações que viraram gol (gols divididos por finalizações)." },
+    { term: "Por 90 minutos", pattern: /^(.{0,24}\/\s?90\b|.{0,24}por 90\b)/i, definition: "Valor normalizado para 90 minutos em campo, para comparar quem jogou tempos diferentes. Rankings por 90 exigem um mínimo de minutos." },
+    { term: "Clean sheets", pattern: /^(clean sheets?|jogos sem sofrer gols)/i, definition: "Jogos em que a equipe não sofreu gols." },
+    { term: "Percentil", pattern: /^percentil/i, definition: "Posição entre os jogadores comparados: percentil 80 significa estar acima de 80% do grupo da mesma função." },
+  ];
+
+  // Adds the definition to short, leaf labels that carry a glossary term. Idempotent.
+  function decorateGlossary(root) {
+    if (!root) return;
+    root.querySelectorAll("th, dt, small, span, b, strong, em, label, h3, h4, button, .eyebrow, td, li").forEach(element => {
+      if (element.dataset.glossary || element.title || element.children.length) return;
+      if (element.closest("svg, .chart-tooltip, #glossario, .about-method-list")) return;
+      const label = element.textContent.trim();
+      if (!label || label.length > 48) return;
+      const entry = GLOSSARY.find(item => item.pattern.test(label));
+      if (!entry) return;
+      element.dataset.glossary = entry.term;
+      element.title = entry.definition;
+      element.classList.add("has-glossary");
+    });
+  }
+
+  function glossarySection() {
+    return section("Glossário de siglas e termos", "Como ler cada número", node("dl", { class: "about-method-list glossary-list" }, GLOSSARY.map(entry => node("div", {}, [
+      node("dt", { text: entry.term }),
+      node("dd", { text: entry.definition }),
+    ]))), "", "glossario");
+  }
+
+  // ---- Accessibility pass over the SVG charts (WCAG 4.1.2 / 2.4.3 / 1.1.1), run on every render by one
+  // MutationObserver so it also covers charts that redraw themselves (filters, tabs).
+  // A chart with many interactive markers (a shot map: ~300 points, a scatter: ~800) used to put every
+  // marker in the Tab order, each with an aria-label but no role (axe aria-prohibited-attr / nested-interactive).
+  // Above DENSE_CHART_LIMIT the markers leave the Tab order (the mouse tooltips stay) and the same information
+  // is offered as a text list; at or below it, the markers stay focusable but get a proper role, and the svg
+  // becomes a "group" (an img cannot contain focusable children).
+  const DENSE_CHART_LIMIT = 6;
+  function improveChartAccessibility(root) {
+    root?.querySelectorAll("svg:not([data-a11y])").forEach(svg => {
+      svg.setAttribute("data-a11y", "1");
+      const interactive = [...svg.querySelectorAll('[tabindex="0"], a[href]')];
+      if (!interactive.length) return;
+      if (interactive.length <= DENSE_CHART_LIMIT) {
+        interactive.forEach(element => {
+          if (element.getAttribute("aria-label") && !element.getAttribute("role") && element.tagName.toLowerCase() !== "a") element.setAttribute("role", "img");
+        });
+        if (svg.getAttribute("role") === "img") svg.setAttribute("role", "group");
+        return;
+      }
+      const labels = [];
+      const remember = element => {
+        const labelText = element.getAttribute("aria-label") || element.getAttribute("data-chart-tooltip");
+        if (labelText && !labels.includes(labelText)) labels.push(labelText);
+      };
+      interactive.forEach(element => {
+        remember(element);
+        element.setAttribute("tabindex", "-1");
+        element.setAttribute("aria-hidden", "true");
+        element.removeAttribute("aria-label");
+        element.removeAttribute("aria-pressed");
+        if (element.getAttribute("role") !== "group") element.removeAttribute("role");
+      });
+      svg.querySelectorAll("[aria-label]").forEach(element => {
+        if (element === svg) return;
+        remember(element);
+        element.removeAttribute("aria-label");
+        element.setAttribute("aria-hidden", "true");
+      });
+      if (!svg.getAttribute("role")) svg.setAttribute("role", "img");
+      if (!svg.getAttribute("aria-label")) svg.setAttribute("aria-label", svg.querySelector("title")?.textContent || "Gráfico");
+      if (svg.dataset.chartAlt === "provided" || !labels.length) return;
+      svg.insertAdjacentElement("afterend", node("details", { class: "chart-text-alternative" }, [
+        node("summary", { text: `Ver os ${labels.length} pontos do gráfico em texto` }),
+        node("ol", {}, labels.slice(0, 500).map(text => node("li", { text }))),
+      ]));
+    });
+  }
+
+  let enhanceQueued = false;
+  function enhanceViewSoon() {
+    if (enhanceQueued) return;
+    enhanceQueued = true;
+    requestAnimationFrame(() => {
+      enhanceQueued = false;
+      try { improveChartAccessibility(els.view); decorateGlossary(els.view); } catch (_) { /* never break the page over an enhancement */ }
+    });
   }
 
   function attachTabListKeyNav(tablist) {
@@ -1234,7 +1355,7 @@
             node("span", { text: displayTeamName(team) }),
           ]),
         ]),
-        node("time", { text: `${formatValue(shot?.minute)}'` }),
+        node("time", { text: clockLabel(shot) }),
       ]),
       node("dl", { class: "shot-detail-grid" }, [
         ["Resultado", outcome],
@@ -1395,7 +1516,7 @@
       const outcome = SHOT_OUTCOME_LABELS[String(item?.shot_outcome || "").toLowerCase()] || (goal ? "Gol" : "Finalização");
       const bodyPart = BODY_PART_LABELS[String(item?.body_part || "").toLowerCase()] || "Parte do corpo não informada";
       const shotType = SHOT_TYPE_LABELS[String(item?.shot_type || "").toLowerCase()] || "Situação não informada";
-      const tooltip = `${formatValue(item?.minute)}' · ${personName(item)} · ${teamName(item)} · ${outcome} · xG ${formatValue(xg)} · ${bodyPart} · ${shotType}`;
+      const tooltip = `${clockLabel(item)} · ${personName(item)} · ${teamName(item)} · ${outcome} · xG ${formatValue(xg)} · ${bodyPart} · ${shotType}`;
       svg.append(attachChartTooltip(marker, tooltip));
     });
     return node("div", { class: "pitch-wrap" }, [
@@ -1435,7 +1556,7 @@
     passes.forEach(({ item, x, y, endX, endY, teamIndex }) => {
       const color = kitColor(kits, item.team_name, teamIndex);
       const completed = item.completed !== false;
-      const tooltip = `${formatValue(item.minute)}' · ${item.player_name || "Jogador"} · ${displayTeamName(item.team_name)}`
+      const tooltip = `${clockLabel(item)} · ${item.player_name || "Jogador"} · ${displayTeamName(item.team_name)}`
         + `${item.recipient_name ? ` → ${item.recipient_name}` : ""} · passe progressivo ${completed ? "completo" : "incompleto"}`;
       const line = svgNode("line", {
         x1: x, y1: y, x2: endX, y2: endY,
@@ -1694,7 +1815,7 @@
       const cz = scaleZ(Math.max(0, number(shot.shot_end_z) || 0));
       const goal = Boolean(shot.is_goal) || String(shot.shot_outcome).toLowerCase() === "goal";
       const outcome = SHOT_OUTCOME_LABELS[String(shot.shot_outcome || "").toLowerCase()] || (goal ? "Gol" : "Não converteu");
-      const tooltip = `${shot.player_name || "Jogador"} · ${displayTeamName(shot.team_name)} · ${isShootoutKick(shot) ? "disputa de pênaltis" : `${formatValue(shot.minute)}'`} · ${outcome}`;
+      const tooltip = `${shot.player_name || "Jogador"} · ${displayTeamName(shot.team_name)} · ${isShootoutKick(shot) ? "disputa de pênaltis" : clockLabel(shot)} · ${outcome}`;
       const point = svgNode("circle", {
         cx: cy, cy: cz, r: 8, class: `penalty-point${goal ? " is-goal" : " is-miss"}`,
         tabindex: "0", "aria-label": tooltip,
@@ -1746,7 +1867,7 @@
         svg.append(svgNode("line", { x1: x, y1: y, x2: endX, y2: endY, class: "action-line", style: `stroke:${color}` }));
       }
       const label = ACTION_TYPE_LABELS[event.event_type] || event.event_type;
-      const tooltip = `${formatValue(event.minute)}' · ${label}${event.completed === false ? " · não completou" : event.completed === true ? " · completou" : ""}`;
+      const tooltip = `${clockLabel(event)} · ${label}${event.completed === false ? " · não completou" : event.completed === true ? " · completou" : ""}`;
       const point = svgNode("circle", {
         cx: x, cy: y, r: .9, class: "action-point", style: `--team-color:${color}`,
         tabindex: "0", "aria-label": tooltip,
@@ -1951,7 +2072,7 @@
             class: `xg-point team-${teamIndex % 2} is-goal`,
             style: `fill:${color}`,
             tabindex: "0",
-            "aria-label": `Gol de ${displayTeamName(team)} aos ${formatValue(point.minute)} minutos`,
+            "aria-label": `Gol de ${displayTeamName(team)} aos ${clockLabel(point.item)}`,
           })
           : svgNode("circle", {
             cx,
@@ -1960,19 +2081,19 @@
             class: `xg-point team-${teamIndex % 2}`,
             style: `fill:${color}`,
             tabindex: "0",
-            "aria-label": `Finalização de ${displayTeamName(team)} aos ${formatValue(point.minute)} minutos`,
+            "aria-label": `Finalização de ${displayTeamName(team)} aos ${clockLabel(point.item)}`,
           });
         const player = point.item.player_name ? ` · ${point.item.player_name}` : "";
         const shotXg = number(point.item.xg ?? point.item.statsbomb_xg);
         const chance = shotXg !== null ? ` · chance de ${formatValue(shotXg)} xG` : "";
-        const tooltip = `Fluxo de xG · ${displayTeamName(team)} · ${formatValue(point.minute)}'${player}${chance} · acumulado ${formatValue(point.value)} xG`;
+        const tooltip = `Fluxo de xG · ${displayTeamName(team)} · ${clockLabel(point.item)}${player}${chance} · acumulado ${formatValue(point.value)} xG`;
         svg.append(attachChartTooltip(marker, tooltip));
         if (point.item.is_goal) {
           svg.append(svgNode("text", {
             x: cx + 8,
             y: cy - 8,
             class: "xg-goal-label",
-          }, `${formatValue(point.minute)}' ${point.item.player_name || "Gol"}`));
+          }, `${clockLabel(point.item)} ${point.item.player_name || "Gol"}`));
         }
       });
     });
@@ -3547,6 +3668,7 @@
       const max = Math.max(0, ...list.map(zone => zone.value));
       const format = value => formatValue(Math.round(value * 100) / 100);
       const svg = pitchBaseSvg({ ariaLabel: `Campo com a produção de ${metricLabel} por posição`, title: `${metricLabel} ${mode === "per90" ? "por 90 minutos" : "no total"}, por posição` });
+      svg.dataset.chartAlt = "provided"; // the ranking list beside the pitch carries the same numbers in text
       const defs = svgNode("defs");
       const gradient = svgNode("radialGradient", { id: "position-heat-gradient" });
       [["0%", 1], ["55%", 0.6], ["100%", 0]].forEach(([offset, opacity]) => gradient.append(svgNode("stop", { offset, style: `stop-color:var(--accent);stop-opacity:${opacity}` })));
@@ -6041,7 +6163,7 @@
           ...colorStyle,
           tabindex: "0",
           role: "img",
-          "aria-label": `${formatValue(shot.minute)}', gol, xG ${formatValue(xg)}, ${shotMatchLabel(shot)}`,
+          "aria-label": `${clockLabel(shot)}, gol, xG ${formatValue(xg)}, ${shotMatchLabel(shot)}`,
         })
         : svgNode("circle", {
           cx: markerCx, cy: markerCy, r: size,
@@ -6049,12 +6171,12 @@
           ...colorStyle,
           tabindex: "0",
           role: "img",
-          "aria-label": `${formatValue(shot.minute)}', finalização, xG ${formatValue(xg)}, ${shotMatchLabel(shot)}`,
+          "aria-label": `${clockLabel(shot)}, finalização, xG ${formatValue(xg)}, ${shotMatchLabel(shot)}`,
         });
       const outcome = SHOT_OUTCOME_LABELS[String(shot.shot_outcome || "").toLowerCase()] || (goal ? "Gol" : "Finalização");
       const bodyPart = BODY_PART_LABELS[String(shot.body_part || "").toLowerCase()] || "Parte do corpo não informada";
       const shotType = SHOT_TYPE_LABELS[String(shot.shot_type || "").toLowerCase()] || "Situação não informada";
-      const tooltip = `Minuto ${formatValue(shot.minute)} · ${shotMatchLabel(shot)} · adversário: ${shotOpponentName(shot)} · xG ${formatValue(xg)} · ${outcome} · ${bodyPart} · ${shotType}`;
+      const tooltip = `${clockLabel(shot)} · ${shotMatchLabel(shot)} · adversário: ${shotOpponentName(shot)} · xG ${formatValue(xg)} · ${outcome} · ${bodyPart} · ${shotType}`;
       svg.append(attachChartTooltip(marker, tooltip));
     });
     return node("div", { class: "pitch-wrap player-pitch-wrap" }, [
@@ -6135,7 +6257,7 @@
       entries.length ? node("ol", { class: "event-timeline player-event-timeline" }, entries.map(entry => node("li", {
         class: `event-item event-${entry.type.replace(/[^a-z0-9_-]/g, "")}`,
       }, [
-        node("time", { text: `${formatValue(entry.minute)}'` }),
+        node("time", { text: clockLabel(entry) }),
         node("span", { class: "event-icon", text: EVENT_ICONS[entry.type] || "·", "aria-hidden": "true" }),
         node("div", { class: "event-copy" }, [
           node("strong", { text: EVENT_LABELS[entry.type] || "Lance da partida" }),
@@ -6773,8 +6895,29 @@
     return node("th", { scope: "col" }, button);
   }
 
+  // While a modal drawer is open the page behind it must not be reachable (WCAG 2.4.3 / aria-modal): `inert`
+  // takes it out of the Tab order and the accessibility tree; the Tab trap below is the fallback for browsers
+  // without `inert` support.
+  const MODAL_BACKGROUND_SELECTORS = ["header.site-header", "main", "footer", ".skip-link"];
+  function setBackgroundInert(inert) {
+    MODAL_BACKGROUND_SELECTORS.forEach(selector => document.querySelectorAll(selector).forEach(element => {
+      if (inert) element.setAttribute("inert", "");
+      else element.removeAttribute("inert");
+    }));
+  }
+  function trapTabKey(container, event) {
+    if (event.key !== "Tab") return;
+    const focusable = [...container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+      .filter(element => element.offsetParent !== null || element === document.activeElement);
+    if (!focusable.length) { event.preventDefault(); return; }
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !container.contains(document.activeElement))) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && (document.activeElement === last || !container.contains(document.activeElement))) { event.preventDefault(); first.focus(); }
+  }
+
   function closeQuickView() {
     if (!state.quickView) return;
+    setBackgroundInert(false);
     const returnFocus = state.quickView.returnFocus;
     document.removeEventListener("keydown", state.quickView.onKeydown);
     state.quickView.overlay.remove();
@@ -6787,8 +6930,10 @@
     closeQuickView();
     const returnFocus = document.activeElement;
     closeStatPopover();
+    let drawerElement = null;
     const onKeydown = event => {
       if (event.key === "Escape") closeQuickView();
+      else if (drawerElement) trapTabKey(drawerElement, event);
     };
     const layoutClass = layout === "modal" ? " is-modal" : "";
     const overlay = node("div", { class: `quick-view-overlay${layoutClass}` });
@@ -6814,11 +6959,13 @@
         },
       })) : null,
     ]);
+    drawerElement = drawer;
     overlay.append(drawer);
     overlay.addEventListener("click", event => {
       if (event.target === overlay) closeQuickView();
     });
     document.body.append(overlay);
+    setBackgroundInert(true);
     document.body.classList.add("quick-view-open");
     document.addEventListener("keydown", onKeydown);
     state.quickView = { overlay, onKeydown, returnFocus };
@@ -8178,6 +8325,10 @@
         node("a", { href: "https://github.com/statsbomb/open-data", target: "_blank", rel: "noopener", text: "StatsBomb Open Data" }),
         node("span", { text: ", sob uso não comercial. Os agregados de equipe e jogador dessas edições são calculados a partir dos eventos brutos da StatsBomb." }),
       ]),
+      node("p", { class: "statsbomb-credit statsbomb-credit-about" }, [
+        statsBombLogo(),
+        node("span", { text: "Dados das edições 2018, 2019, 2022 e 2023: StatsBomb. Uso não comercial, conforme os termos de uso do StatsBomb Open Data." }),
+      ]),
       node("p", { text: "As cores de camisa por partida seguem os documentos oficiais de designação de uniformes da FIFA, com códigos de cor normalizados para uso em interface." }),
     ])));
 
@@ -8188,6 +8339,8 @@
       ["Métricas por 90", "Valores normalizados para 90 minutos em campo, evitando o viés de quem jogou mais tempo. Rankings por 90 exigem minutos mínimos."],
       ["Rankings e percentis", "Comparações sempre dentro de um universo explícito — jogadores da mesma posição ou todas as seleções da Copa."],
     ].map(([term, description]) => node("div", {}, [node("dt", { text: term }), node("dd", { text: description })])))));
+
+    fragment.append(glossarySection());
 
     fragment.append(section("Atualização dos dados", null, node("p", {
       text: "Os dados são atualizados conforme a disponibilidade da fonte. Durante a competição, uma rotina automática verifica partidas encerradas e incorpora novos jogos, com rechecagem após cada rodada.",
@@ -8267,6 +8420,7 @@
   async function loadCatalog() {
     const payload = await getJSON("/editions");
     state.editions = listFrom(payload, ["editions", "items", "data"]);
+    state.assets = payload?.assets || {};
     if (!state.editions.length) throw new Error("O catálogo não retornou nenhuma edição.");
   }
 
@@ -8390,6 +8544,7 @@
     } else scrollToInternalAnchor();
   });
   window.addEventListener("DOMContentLoaded", () => {
+    new MutationObserver(enhanceViewSoon).observe(els.view, { childList: true, subtree: true });
     if (location.hash.startsWith("#/")) {
       const route = parseRoute();
       goTo(route.year, route.page, route.detailId, { replace: true });

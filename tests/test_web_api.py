@@ -3891,3 +3891,56 @@ def test_phase4_position_heat_map_and_player_match_views_exist() -> None:
     assert "playerActionPanel(actionEvents, selected)" in explorer and "playerPerformanceBreakdown(selected)" in explorer
     for selector in (".position-heatmap", ".action-heat-cell", ".heat-legend", ".player-breakdown", ".donut-chart-wrap"):
         assert selector in styles
+
+
+def test_catalog_reports_the_statsbomb_logo_only_when_the_file_exists(tmp_path: Path) -> None:
+    """StatsBomb's licence (clause 1.4) asks for their official logo; the file comes from their Media Pack, so the
+    API only advertises it once it was dropped into webapp/static/."""
+    static_dir = tmp_path / "static"
+    static_dir.mkdir()
+    (static_dir / "index.html").write_text("<!doctype html><title>World Cup</title>", encoding="utf-8")
+    data_root = _data_root(tmp_path)
+
+    client = TestClient(create_app(data_root=data_root, static_dir=static_dir))
+    assert client.get("/api/editions").json()["assets"] == {"statsbomb_logo": None}
+
+    (static_dir / "statsbomb-logo.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+    client = TestClient(create_app(data_root=data_root, static_dir=static_dir))
+    assert client.get("/api/editions").json()["assets"] == {"statsbomb_logo": "/static/statsbomb-logo.svg"}
+
+
+def test_pending_items_glossary_dense_chart_a11y_modal_drawer_and_minutes_are_wired() -> None:
+    """Pending items closed on 2026-12-01: glossary of abbreviations, accessibility of dense SVG charts, a real
+    modal drawer, the edition select hint and the StatsBomb logo slot."""
+    root = Path(__file__).parents[1] / "webapp/static"
+    app_js = (root / "app.js").read_text(encoding="utf-8")
+    styles = (root / "styles.css").read_text(encoding="utf-8")
+    index = (root / "index.html").read_text(encoding="utf-8")
+
+    # glossary: the terms the audit found undefined, an /about section, decorated labels and a footer link
+    glossary = app_js[app_js.index("const GLOSSARY = ["):app_js.index("function decorateGlossary(")]
+    for term in ("xG (gols esperados)", "xA (assistências esperadas)", "PPDA", "Contrapressão", "Influência", "xGA / xG cedido"):
+        assert term in glossary
+    assert 'id: "glossario"' in app_js or '"", "glossario")' in app_js
+    assert "glossarySection()" in app_js and "/about#glossario" in app_js
+    assert ".has-glossary" in styles
+
+    # dense charts leave the Tab order and get a text alternative; small ones get a role
+    chart_pass = app_js[app_js.index("function improveChartAccessibility("):app_js.index("let enhanceQueued")]
+    assert "DENSE_CHART_LIMIT" in chart_pass and '"tabindex", "-1"' in chart_pass
+    assert "chart-text-alternative" in chart_pass and 'setAttribute("role", "group")' in chart_pass
+    assert "new MutationObserver(enhanceViewSoon)" in app_js
+    assert 'event.key === "Escape"' in app_js[app_js.index("function chartTooltip("):app_js.index("function attachTabListKeyNav(")]
+
+    # the drawer is a modal for real: background inert, Tab trapped
+    assert "setBackgroundInert(true)" in app_js and "setBackgroundInert(false)" in app_js and "trapTabKey(" in app_js
+    # WCAG 3.2.2: the edition select says up front that choosing changes the page
+    assert 'id="edition-select-hint"' in index and "edition-select-hint" in index[index.index("<select"):index.index("</select>")]
+
+    # minutes read like a match sheet everywhere a shot/event time is printed
+    assert "function clockLabel(" in app_js
+    assert "formatValue(shot.minute)}'" not in app_js and "formatValue(item.minute)}'" not in app_js
+
+    # StatsBomb logo slot: shown only when the API reports the file
+    logo = app_js[app_js.index("function statsBombLogo("):app_js.index("function pageHead(")]
+    assert "state.assets?.statsbomb_logo" in logo

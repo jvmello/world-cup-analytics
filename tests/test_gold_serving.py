@@ -550,7 +550,8 @@ def test_generic_match_detail_keeps_the_penalty_shootout_out_of_match_play(tmp_p
 
     assert [s["shot_id"] for s in payload["shot_map"]] == ["g1", "g2"]
     assert [s["shot_id"] for s in payload["shootout_shots"]] == ["k1", "k2"]
-    assert [g["minute"] for g in payload["match"]["goals"]] == [23, 80]  # no 121' "goals"
+    # clock minutes 23 and 80 are shown the way a match sheet writes them (24', 81'); no 121' shootout "goals"
+    assert [g["minute"] for g in payload["match"]["goals"]] == [24, 81]
     assert all(item["match_id"] == "m1" for item in payload["xg_flow"])
     assert len(payload["xg_flow"]) == 2  # the shootout kicks don't feed xG flow
     match = payload["match"]
@@ -765,3 +766,75 @@ def test_substrate_editions_ship_shot_breakdowns_for_the_donuts(tmp_path: Path) 
     assert by_part["Head"]["goals"] == 1 and by_part["Left Foot"]["shots"] == 1
     assert {row["label"] for row in breakdowns["shot_type"]} == {"Open Play", "Corner", "Penalty"}
     assert service.teams(2022)["shot_breakdowns"] == breakdowns
+
+
+def test_statsbomb_minutes_are_written_like_a_match_sheet() -> None:
+    # Regression (UI audit 2026-11-30): StatsBomb's `minute` is the elapsed clock minute, so Messi's 23rd-minute
+    # penalty in the 2022 final showed as 22' and first-half stoppage time as "47'" instead of "45+2'".
+    from webapp.data_service import statsbomb_minute_parts as parts
+
+    assert parts(22, 1) == (23, None, "23'")
+    assert parts(44, 1) == (45, None, "45'")
+    assert parts(45, 1) == (45, 1, "45+1'")
+    assert parts(47, 1) == (45, 3, "45+3'")
+    assert parts(45, 2) == (46, None, "46'")          # the second half restarts the clock at 45:00
+    assert parts(89, 2) == (90, None, "90'")
+    assert parts(90, 2) == (90, 1, "90+1'")
+    assert parts(90, 3) == (91, None, "91'")          # extra time, first half
+    assert parts(107, 4) == (108, None, "108'")       # Messi's extra-time goal in the 2022 final
+    assert parts(117, 4) == (118, None, "118'")       # Mbappé's penalty in the same match
+    assert parts(120, 4) == (120, 1, "120+1'")
+    assert parts(121, 5) == (None, None, None)        # the shootout has no minute
+    assert parts(None, 1) == (None, None, None)
+    assert parts(float("nan"), 1) == (None, None, None)
+
+
+def test_match_detail_labels_goals_shots_and_actions_with_the_match_sheet_minute(tmp_path: Path) -> None:
+    def shot(shot_id: str, minute: int, period: int, goal: bool) -> dict:
+        return {
+            "match_id": "m1", "shot_id": shot_id, "team_name": "Argentina", "player_name": "Lionel Messi",
+            "minute": minute, "xg": 0.78, "is_goal": goal, "is_on_target": True, "is_penalty": False,
+            "payload": {"period": period},
+        }
+
+    substrate = FakeGoldSubstrate({
+        "matches": [
+            {"match_id": "m1", "home_team_name": "Argentina", "away_team_name": "France", "home_score": 1,
+             "away_score": 0, "stage": "Final", "group_name": None, "decided_by": "regulation"},
+        ],
+        "match_players": [],
+        "match_shots": [shot("g1", 22, 1, True), shot("g2", 47, 1, True), shot("g3", 107, 4, True)],
+        "match_events": [
+            {"match_id": "m1", "event_id": "e1", "team_name": "Argentina", "player_id": "p1", "player_name": "Lionel Messi",
+             "event_type": "Pass", "minute": 45, "period": 2, "x": 60, "y": 40, "payload": {}},
+        ],
+    })
+    service = DataService(tmp_path, admin_db_path=tmp_path / "admin.db", gold_payload_repository=substrate)
+
+    payload = service.match_detail(2022, "m1")
+
+    goals = payload["match"]["goals"]
+    assert [(g["minute"], g["extra_time"]) for g in goals] == [(23, None), (45, 3), (108, None)]
+    assert [shot["minute_label"] for shot in payload["shot_map"]] == ["23'", "45+3'", "108'"]
+    assert [row["minute_label"] for row in payload["xg_flow"]] == ["23'", "45+3'", "108'"]
+    assert payload["action_events"][0]["minute_label"] == "46'"
+
+
+def test_match_story_quotes_goal_minutes_the_way_a_match_sheet_does(tmp_path: Path) -> None:
+    substrate = FakeGoldSubstrate({
+        "matches": [
+            {"match_id": "m1", "home_team_name": "Argentina", "away_team_name": "France", "home_score": 1, "away_score": 0,
+             "stage": "Final", "group_name": None, "decided_by": "regulation", "home_xg": 1.2, "away_xg": 0.3,
+             "home_shots": 5, "away_shots": 2},
+        ],
+        "match_players": [],
+        "match_shots": [
+            {"match_id": "m1", "shot_id": "g1", "team_name": "Argentina", "player_name": "Lionel Messi", "minute": 22,
+             "xg": 0.78, "is_goal": True, "is_on_target": True, "is_penalty": True, "payload": {"period": 1}},
+        ],
+    })
+    service = DataService(tmp_path, admin_db_path=tmp_path / "admin.db", gold_payload_repository=substrate)
+
+    story = " ".join(service.match_detail(2022, "m1")["match_story"])
+
+    assert "aos 23'" in story and "aos 22'" not in story

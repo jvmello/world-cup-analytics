@@ -7109,6 +7109,18 @@ body[data-page="profile"] .team-radar-feature .radar-comparison { width: 100%; j
   .position-heatmap { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* ---- Accessibility / glossary / StatsBomb credit (2026-12-01) ---- */
+.has-glossary { text-decoration: underline dotted; text-decoration-color: var(--muted); text-underline-offset: 3px; cursor: help; }
+.chart-text-alternative { margin: 10px 0 0; border: 1px solid var(--line); background: var(--surface); }
+.chart-text-alternative summary { padding: 10px 14px; cursor: pointer; font-size: 12px; font-weight: 800; color: var(--muted); }
+.chart-text-alternative summary:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.chart-text-alternative ol { max-height: 260px; margin: 0; padding: 4px 14px 12px 34px; overflow: auto; font-size: 12px; line-height: 1.55; color: var(--ink); }
+.glossary-list dt { font-weight: 900; }
+.statsbomb-credit { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.statsbomb-credit .statsbomb-logo { height: 22px; width: auto; padding: 4px 8px; border-radius: 6px; background: #fff; }
+.statsbomb-credit-about { margin: 12px 0; }
+.statsbomb-credit-about .statsbomb-logo { height: 30px; }
+
 /* 390px/320px overflow (a11y/dataviz audit 2026-11-30): the "Copa do Mundo Feminina" badge was nowrap
    and the teams collective panels forced 392px. Kept at the END of the sheet so it wins over the base
    rules declared above (same specificity, later wins). */

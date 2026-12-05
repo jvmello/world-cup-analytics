@@ -78,6 +78,47 @@ def json_safe(value: Any) -> Any:
     return value
 
 
+# StatsBomb's `minute` is the ELAPSED clock minute (the floor of the match clock), so a goal at 22:35 is
+# stored as minute 22 — while match sheets and broadcasters show the minute IN PROGRESS (23'). Stoppage
+# time is shown as "45+2'" / "90+3'". Per-period limits of the regular clock (period 1..4):
+_PERIOD_END_MINUTES = {1: 45, 2: 90, 3: 105, 4: 120}
+
+
+def statsbomb_minute_parts(minute: Any, period: Any) -> tuple[int | None, int | None, str | None]:
+    """(base minute, stoppage minutes, label) the way a match sheet writes it: `45+2'` instead of `47'`.
+
+    `minute` 22 in period 1 -> (23, None, "23'");  `minute` 45 in period 1 -> (45, 1, "45+1'");
+    `minute` 45 in period 2 (second half kicks off at 45:00) -> (46, None, "46'");  `minute` 90 in period 2
+    -> (90, 1, "90+1'"). The penalty shootout (period 5) has no minute: (None, None, None)."""
+    try:
+        elapsed = int(float(minute))
+    except (TypeError, ValueError):
+        return None, None, None
+    try:
+        period_number = int(float(period))
+    except (TypeError, ValueError):
+        period_number = None
+    if period_number == 5:
+        return None, None, None
+    shown = elapsed + 1
+    limit = _PERIOD_END_MINUTES.get(period_number)
+    if limit is None or shown <= limit:
+        return shown, None, f"{shown}'"
+    stoppage = shown - limit
+    return limit, stoppage, f"{limit}+{stoppage}'"
+
+
+def _minute_label_column(frame: pd.DataFrame) -> pd.Series:
+    if "minute" not in frame.columns:
+        return pd.Series([None] * len(frame), index=frame.index, dtype=object)
+    periods = frame["period"] if "period" in frame.columns else pd.Series([None] * len(frame), index=frame.index)
+    return pd.Series(
+        [statsbomb_minute_parts(minute, period)[2] for minute, period in zip(frame["minute"], periods)],
+        index=frame.index,
+        dtype=object,
+    )
+
+
 class DataService:
     def __init__(
         self,
@@ -1151,6 +1192,8 @@ class DataService:
         # on match play only. The kicks are still exposed, separately, as
         # `shootout_shots` so the penalty diagram can draw them.
         frame, shootout_frame = self._split_shootout_shots(frame)
+        frame = frame.assign(minute_label=_minute_label_column(frame))
+        shootout_frame = shootout_frame.assign(minute_label=None)
         numeric_xg = pd.to_numeric(
             frame.get("statsbomb_xg", pd.Series(dtype=float)),
             errors="coerce",
@@ -1184,6 +1227,7 @@ class DataService:
                 "shot_end_y",
                 "shot_end_z",
                 "period",
+                "minute_label",
             )
             if column in frame.columns
         ]
@@ -1259,6 +1303,8 @@ class DataService:
                     "second",
                     "statsbomb_xg",
                     "is_goal",
+                    "period",
+                    "minute_label",
                 )
                 if column in frame.columns
             ]
@@ -1520,7 +1566,9 @@ class DataService:
             match_events["duel_type"] = match_events["payload"].apply(
                 lambda v: (v or {}).get("duel_type") if isinstance(v, dict) else None
             )
-        return self._records(match_events[match_events["match_id"].astype(str) == str(match_id)])
+        selected = match_events[match_events["match_id"].astype(str) == str(match_id)].copy()
+        selected["minute_label"] = _minute_label_column(selected)
+        return self._records(selected)
 
     def pressure_events(self, year: int, match_id: str) -> dict[str, Any] | None:
         """Feeds the matplotlib pressure-map PNG endpoint (phase E5) —
@@ -1578,7 +1626,7 @@ class DataService:
         # discrete event log exists (see reconciledMatchEvents in app.js).
         match["goals"] = [
             {
-                "minute": shot.get("minute"),
+                **dict(zip(("minute", "extra_time", "minute_label"), statsbomb_minute_parts(shot.get("minute"), shot.get("period")))),
                 "team_name": shot.get("team_name"),
                 "player_name": shot.get("player_name"),
                 "xg": shot.get("statsbomb_xg"),
@@ -1611,7 +1659,15 @@ class DataService:
         # `_match_story` reads `shot.get("xg")` — this substrate's shot_map only
         # carries `statsbomb_xg` (see `shots()`'s `map_columns`), so alias it
         # here rather than touching the shared, source-agnostic function.
-        story_shots = [{**shot, "xg": shot.get("xg", shot.get("statsbomb_xg"))} for shot in shot_map]
+        # The story prints "aos 23'": hand it the match-sheet minute, not the raw elapsed-clock one.
+        story_shots = [
+            {
+                **shot,
+                "xg": shot.get("xg", shot.get("statsbomb_xg")),
+                "minute": statsbomb_minute_parts(shot.get("minute"), shot.get("period"))[0] or shot.get("minute"),
+            }
+            for shot in shot_map
+        ]
         match_story = self.thestatsapi._match_story(match, stats_comparison, players, story_shots)
         match_story = match_story + self._generic_tactical_notes(match, stats_comparison)
         momentum = self._generic_momentum(match, shot_map, action_events)

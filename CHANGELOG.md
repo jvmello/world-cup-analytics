@@ -202,6 +202,29 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   trocar de rota (caía no `<body>`); `aria-busy` não é mais liberado por uma navegação já
   substituída; a tela "Edição não disponível" é `role="status"`.
 
+### Pendências da auditoria UI/UX fechadas (2026-12-01)
+- **Minuto no padrão da súmula (StatsBomb)**: o `minute` da StatsBomb é o minuto *decorrido* (piso do relógio), então o
+  pênalti do Messi aos 22:35 da final de 2022 aparecia como 22' (a súmula diz 23') e o acréscimo do 1º tempo como
+  "47'" em vez de "45+2'". `statsbomb_minute_parts` (data_service) soma 1 e separa o acréscimo por período
+  (45/90/105/120); chutes, fluxo de xG, eventos de ação e a história do jogo recebem `minute_label`, e os gols
+  seguem o contrato do 2026 (`minute` base + `extra_time`). O front usa um único `clockLabel`. A disputa de pênaltis
+  não tem minuto. Os gráficos continuam no relógio contínuo (não distorce o eixo).
+- **Acessibilidade dos gráficos SVG**: um observador único (`improveChartAccessibility`) trata todo gráfico, inclusive
+  os que se redesenham: acima de 6 marcadores interativos (mapa de chutes ~300, dispersão ~800) eles saem da ordem de Tab
+  — os tooltips de mouse ficam — e a mesma informação vira uma lista em texto ("Ver os N pontos do gráfico em texto");
+  até 6, o marcador ganha `role="img"` e o `<svg>` vira `group`. Na final de 2022 os pontos de Tab dentro de SVG caíram
+  de ~378 para 2; `/2019/players` de ~800 para 8; zero `aria-label` sem role e zero `svg[role=img]` com filhos focáveis.
+- **Painel lateral (drawer) é um modal de verdade**: o fundo fica `inert`, o Tab fica preso dentro (fallback p/ navegadores
+  sem `inert`), Esc fecha e o foco volta ao gatilho. O seletor de edição avisa de antemão que a página muda ao escolher
+  (WCAG 3.2.2) e o tooltip dos gráficos fecha com Esc (1.4.13).
+- **Glossário**: seção "Glossário de siglas e termos" em `/about#glossario` (xG, xGA, Gols − xG, xA, PPDA, pressão e
+  contrapressão, progressão, passes para finalização, Influência, conversão, por 90, clean sheets, percentil), link no
+  rodapé e definição (hover) nos rótulos que carregam o termo (correspondência no início de rótulos curtos, nunca em prosa).
+- **Atribuição StatsBomb**: a licença (cláusula 1.4) exige o **logo oficial**, que vem do Media Pack da StatsBomb (portal
+  interativo — não dá para baixar por script e não foi imitado). O encaixe está pronto: solte `statsbomb-logo.svg` (ou
+  `.png`) em `webapp/static/`; `/api/editions` passa a trazer `assets.statsbomb_logo` e o logo aparece no rodapé das
+  edições StatsBomb e em `/about`, sobre uma placa branca. Sem o arquivo nada é desenhado (e não há 404 no console).
+
 ### Fase 4 da auditoria UI/UX (2026-12-01) — novas visualizações
 - **Produção por posição virou um campinho com mapa de calor**: as 14 posições do produto no lugar em que jogam
   (Goleiro, Zagueiro, Lateral e Ala esq./dir., Volante, Meio-campista central, Meia lateral esq./dir., Meia

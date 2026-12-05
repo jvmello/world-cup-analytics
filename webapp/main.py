@@ -316,7 +316,19 @@ def create_app(
         return endpoint
 
     app.get("/api/health")(lambda: {"status": "ok", "default_year": DEFAULT_EDITION, "version": __version__})
-    app.get("/api/editions")(service.catalog)
+    def editions_catalog() -> dict[str, Any]:
+        # `assets.statsbomb_logo`: URL of the official StatsBomb logo IF the file was dropped into
+        # webapp/static/ (statsbomb-logo.svg or .png). The licence (clause 1.4) requires the logo next to
+        # StatsBomb data; the file itself comes from StatsBomb's Media Pack and is not generated here.
+        logo = None
+        if static_dir is not None:
+            for extension in ("svg", "png"):
+                if (Path(static_dir) / f"statsbomb-logo.{extension}").is_file():
+                    logo = f"/static/statsbomb-logo.{extension}"
+                    break
+        return {**service.catalog(), "assets": {"statsbomb_logo": logo}}
+
+    app.get("/api/editions")(editions_catalog)
     app.get("/api/editions/{year}/overview")(edition_route(service.overview, gold_endpoint="overview"))
     app.get("/api/editions/{year}/competition")(edition_route(service.competition, gold_endpoint="competition"))
 
