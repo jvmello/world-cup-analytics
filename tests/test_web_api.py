@@ -661,7 +661,11 @@ def test_score_pill_is_restricted_to_match_detail_hero() -> None:
     assert "background: var(--score-pill-bg)" in styles
     assert "color: var(--score-pill-fg)" in styles
     assert ".score-text {" in styles
-    assert "color: var(--score-pill-bg)" in styles
+    # 2026-12-05: fill (--score-pill-bg) and text/graphic use (--score-pill-text) are separate tokens
+    # so a skin whose fill is too dark to read on the page (2018 broadcast red) can still have
+    # legible text, strokes and focus rings. The default is the same colour, so 2026 is unchanged.
+    assert "--score-pill-text: var(--score-pill-bg);" in styles
+    assert "color: var(--score-pill-text)" in styles
 
     # the teal must stay scoped to the score pill, not leak into a general-purpose accent
     assert "--accent: var(--score-pill-bg)" not in styles
@@ -678,7 +682,7 @@ def test_score_pill_is_restricted_to_match_detail_hero() -> None:
     # shared name --wc26-teal was mapped onto) so every edition's goal-minute
     # badge picks up its own skin's accent — same reasoning as the rest of
     # this pass.
-    assert 'background: var(--score-pill-bg);\n  color: var(--bg);\n  box-shadow: 0 0 10px color-mix(in srgb, var(--score-pill-bg) 32%, transparent);' in styles
+    assert 'background: var(--score-pill-bg);\n  color: var(--score-pill-fg);\n  box-shadow: 0 0 10px color-mix(in srgb, var(--score-pill-text) 32%, transparent);' in styles
 
     # the score-text component reuses the same accent token, now shared across every skin
     assert 'body .score-text' in styles
@@ -2035,7 +2039,7 @@ def test_ui_ux_audit_accessibility_and_dead_code_cleanup() -> None:
     # De-scoped 2026-07-30 (Partidas page) — --wc26-teal mapped onto the
     # shared --score-pill-bg variable so every edition gets a themed focus
     # outline, not just 2026.
-    assert "outline: 2px solid var(--score-pill-bg);" in styles
+    assert "outline: 2px solid var(--score-pill-text);" in styles
 
     for dead_function in ("playerAnalysisExperience", "teamOverviewTable", "analysisRankingExplorer"):
         assert f"function {dead_function}" not in app_js

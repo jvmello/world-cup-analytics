@@ -7,6 +7,21 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
 ## Não lançado
 
 ### Adicionado
+- Skins refeitos de 2018, 2019 e 2023 a partir das referências visuais enviadas
+  (`styles.css`): **2018** passa a usar o vermelho da barra de placar da
+  transmissão (`#8a0000`) e texto branco (aba ativa em faixa vermelha, pílula do
+  placar, minutos de gol, filete vermelho no cabeçalho); **2019** (pôster oficial)
+  fica em índigo com faixas diagonais pontilhadas, acento ciano, destaque laranja
+  e o fio de néon sob a navegação; **2023** (logo) fica em preto com texto
+  creme, acento limão, destaque laranja e a faixa de cinco cores do bloco
+  "AU NZ 2023". Verificado no navegador: 0 textos abaixo de 4,5:1 (3:1 em texto
+  grande) em início, competição, partidas, detalhe da partida, jogadores e
+  seleções das três edições, e sem overflow a 390 px.
+- Novo token `--score-pill-text` (padrão = `--score-pill-bg`): `--score-pill-bg`
+  agora é só o PREENCHIMENTO (pílulas, abas ativas, barras) e `--score-pill-fg` o
+  texto por cima; texto, traço, borda e anel de foco usam `--score-pill-text`.
+  Era necessário porque o vermelho escuro do 2018 não é legível sobre o azul
+  (1,8:1). 2022 e 2026 resolvem os mesmos valores de antes.
 - Homologação de edições (`webapp/editions.py`): só edições listadas em
   `HOMOLOGATED_EDITIONS` (hoje 2018, 2019, 2022, 2023 e 2026) existem para o
   site — catálogo, todas as rotas `/api/editions/{ano}/...` e as páginas
@@ -166,6 +181,9 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   entrar em qualquer busca de candidato.
 
 ### Corrigido (auditoria UI/UX de 2026-11-30 — Fase 1; requer rebuild do gold das edições StatsBomb)
+- Cabeçalho do card de partida mostrava "FINALENCERRADO" colado nas edições
+  que não são a 2026 (fase e situação são elementos irmãos sem espaço no HTML);
+  `.score-meta > span` agora tem respiro e quebra de linha.
 - **Disputa de pênaltis contada como jogo (StatsBomb, todas as edições)**: os chutes da
   disputa (`period` 5) entravam em gols, chutes, xG, xG flow, momentum e no gráfico de
   "mapa interativo" (a final de 2022, 3×3, mostrava "12 gols"; Messi tinha 9 gols em vez de 7),
