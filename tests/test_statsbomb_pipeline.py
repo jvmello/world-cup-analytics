@@ -404,6 +404,20 @@ def test_build_match_event_rows_classifies_pass_carry_and_defensive_events() -> 
     assert by_id["e6"]["completed"] is True
 
 
+def test_build_match_event_rows_keeps_own_goals_so_the_hero_can_list_them() -> None:
+    """"Own Goal Against" não é um chute; sem ele no gold, 30 jogos mostravam placar diferente da lista de gols."""
+    events = pd.DataFrame([
+        {"event_id": "og1", "match_id": "1", "event_type": "Own Goal Against", "team_id": 20, "team_name": "Croatia",
+         "player_id": 200, "player_name": "Mandžukić", "period": 1, "minute": 18},
+        {"event_id": "og2", "match_id": "1", "event_type": "Own Goal For", "team_id": 10, "team_name": "France",
+         "period": 1, "minute": 18},
+    ])
+    rows = serving.build_match_event_rows(2018, events)
+    assert [row["event_id"] for row in rows] == ["og1"]  # only the player-bearing record
+    assert rows[0]["player_name"] == "Mandžukić"
+    assert rows[0]["team_name"] == "Croatia"
+
+
 def test_build_match_player_rows_computes_xa_from_assisted_shot_xg() -> None:
     # xA = the xG of the shot a pass_shot_assist pass set up, joined via
     # pass_assisted_shot_id -> shots.shot_id (StatsBomb parity redesign,

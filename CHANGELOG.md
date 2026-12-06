@@ -213,7 +213,79 @@ A partir da v1.0.0, mudanças de DDL são versionadas em
   pulando partidas que já têm `match_key` de um build anterior antes de
   entrar em qualquer busca de candidato.
 
+### Corrigido (re-auditoria pré-deploy de 2026-12-05; 2026 e StatsBomb exigem rebuild do gold)
+- **Perfil do jogador abria o corpo de OUTRO jogador** (2018: 17 casos, 2022: 19; ex.: cabeçalho Mbappé, corpo Bremer): o
+  `player_id` bruto da StatsBomb colide com o `player_internal_id` de outra pessoa e a API resolve o número como ID interno.
+  Perfil, perfil de seleção e modo Comparar agora chamam a API pelo ID interno (`apiEntityId`); a busca por ID da URL tenta o
+  interno antes do bruto.
+- Partidas/Início: mata-mata das edições StatsBomb mostrava "Grupo C" na final (o `group_name` de mata-mata é o grupo da
+  seleção); o grupo só vale na fase de grupos (`matchGroupName`). 2026: o jogo de 3º lugar saía como "Fase de grupos" porque
+  o provedor não manda `stage_name` — `_fallback_stage` reaproveita `_knockout_round` (**exige `thestatsapi.serving`**).
+- Competição 2018: a aba "Melhores terceiros" (e "Classificado como melhor terceiro" para o Japão) só aparece quando o
+  formato deixa passar 2+ terceiros; o Japão (fair play) agora é "Classificado no desempate".
+- Números das edições StatsBomb ("4.234 xG", "657.7 min"), que em pt-BR leem-se como milhares, agora saem como `4,23`/`657,7`
+  (`formatValue` converte strings decimais); "Influência 54.2" → "54,2"; "— no alvo" vazio some.
+- Detalhe da partida: **gols contra** passam a constar da lista de gols do hero (credito ao adversário, "(contra)") — 30
+  jogos tinham placar diferente da lista (**exige `statsbomb.serving --year N`**); a barra "Resumo / Visão geral / …" não
+  tem mais links para seções que não existem; no celular (≤480 px) o placar vai para uma linha própria e não cobre mais o
+  nome das seleções; "Visão geral da partida" tem barra única (abas + legenda) com a nota "menor é melhor" abaixo.
+- Início: tile **Campeã** no resumo das edições encerradas; Competição: a final diz "França campeã, vencendo Croácia" (não "eliminou").
+- Acessibilidade: anel de foco global (~20 componentes tinham `outline:none` e nada no lugar); anel do menu principal não é mais
+  recortado; `aria-label` das linhas de partida traz o placar/pênaltis/fase; cabeçalho a 320 px sem rolagem horizontal;
+  smooth-scroll respeita `prefers-reduced-motion`; contraste do "Encerrado" 2023 e do ":" do placar; a lista alternativa dos
+  gráficos anuncia "primeiros 500 de N"; texto dos eixos dos scatters legível no celular.
+
+### Corrigido (segunda leva da re-auditoria, 2026-12-05)
+- Edições femininas: "197 jogadores", "Todos os jogadores", "Comparar com outro jogador"… agora saem no feminino
+  (substantivo + artigos/pronomes que concordam; nomes de pessoas nunca são tocados). `/about` descreve todas as
+  edições (antes só "Copa do Mundo 2026"). Resumo de Jogadores: "Gols (sem contra)" (a Home/Seleções contam os gols contra).
+- Mata-mata (Competição): cartão com as duas seleções empilhadas e o placar à direita (os nomes eram cortados a ~40 px:
+  "Argen…", "Inglat…") e quadro com tantas colunas quanto fases existem (5 nas edições sem Fase de 32; a coluna "Final"
+  não nasce mais fora da tela). Início: avisa "Mostrando 4 de N jogos" por fase; links usam o `match_key` público
+  (`knockout_summary` agora traz `match_key`; vale após o rebuild do gold).
+- Partidas: nomes das seleções no calendário são texto (a linha inteira é UM link; antes um `<a>` aninhado engolia o
+  clique e abria o perfil da seleção); jogos decididos nos pênaltis mostram "Pênaltis 4–3"; sem a linha "Status"
+  quando tudo já foi encerrado; aba ativa da Competição centralizada no celular; Jogadores: filtros dobram num
+  "Filtros" no celular. Título da aba do navegador com a edição e a partida/jogador; link "← Todas as partidas" no hero.
+- Perfil de jogador nas edições StatsBomb: radar de desempenho sem benchmark (antes a aba Geral ficava sem radar), sem o
+  rótulo "Comparativo: Média da posição" quando não há comparativo e sem a coluna "No alvo" toda em traços.
+  Seleções: some a aba "Finalizações feitas × sofridas" quando a fonte não traz finalizações sofridas.
+- Acessibilidade/legibilidade: nomes acessíveis em português ("Passes para finalização", "xA", "Distribuição de passes");
+  bandeiras ao lado do nome são decorativas (o leitor de tela dizia "Bandeira de Bélgica Bélgica"); seletor de edição não
+  carrega uma edição a cada seta do teclado (espera 0,7 s); bordas de campos/abas ≥3:1; pontos escuros do scatter com aro
+  claro; piso de 10 px para texto de interface (havia 8 px em 36 regras); "Prognóstico" virou "Campanha até aqui".
+
+### Corrigido (terceira leva: re-auditoria de copy e de dataviz, 2026-12-05; 2026 e StatsBomb exigem rebuild do gold)
+- Dados falsos na tela: `number(null)` virava 0 e as edições StatsBomb mostravam "Finalizações sofridas: 0 chutes" para todas as
+  seleções (ranking "menor é melhor" premiava o zero) — métrica ausente agora some do ranking e do seletor de produção
+  coletiva; o veredito "Campanhas espelhadas" do Comparar seleções só aparece com ≥3 eixos em comum (antes contradizia o
+  radar); o cartão do jogador na partida 2026 não escreve mais "null".
+- Texto (pt-BR): decimais com vírgula e singular nos "Top impactos" 2026 ("0,35 xG", "1 ação defensiva"); a "História do jogo"
+  2026 lista todos os gols (cortava em 3), não repete "e … e" e não se contradiz ("finalizou mais … embora tenha acertado
+  menos o alvo"); concordância "1 ação/vitória/cobrança de pênalti" também em tooltips e rótulos SVG; sobras em inglês
+  (Contrapressão, "Jogos sem sofrer gols", "Gráfico de dispersão indisponível", "Pos.", "Leitura do confronto"); rótulos de
+  bastidor (Grupo de posição, Mínimo de minutos, "Precisão de passe"); "Última fase" quando o torneio acabou; rodapé do 2026
+  cita a TheStatsAPI; glossário com Impacto, Momentum e VAR; posse com "%"; "Cidade do México"/"Filadélfia"; "Kick Off" →
+  "Saída de bola"; um só aviso de estado vazio no Perfil e "Jogador/Seleção não encontrado"; URL desconhecida no navegador
+  abre uma página 404 em português (a API segue devolvendo JSON); `<title>` estático sem o ano.
+- Dispersões (Jogadores e Seleções): ticks redondos (1-2-2,5-5) em vez de "1,04 · 2,09 · 3,13", legenda dos eixos em HTML
+  (as pontas "← menos / mais →" colidiam com os ticks: 3 a 6 colisões por gráfico, agora 0 em 31 gráficos), escala numérica
+  também em xG criado × cedido, "Posse × precisão" sem base zero e, no celular, desenho em ~340 unidades (texto de ~10,8 px
+  reais, antes 4–7 px). Mesmo tratamento no fluxo de xG (ticks de 15 min, rótulos de gol empilhados, eixo Y), momentum
+  (eixo Y com unidade, "em cima/embaixo") e "Jogo a jogo" da seleção.
+- Radar: rótulos longos ("Participação", "Progressão") não saem mais do cartão e a alternativa em texto fica abaixo do
+  gráfico (cobria o eixo). Mata-mata: cada fase na ordem da chave real (Brasil × México → Brasil × Bélgica) e a coluna
+  "Final" do 2026 cabe a 1440 px; cartões dizem "campeã"/"terceira colocada". Listas de barras com a mesma linha de base;
+  "Finalizações por minuto" sem a bolinha de gol sobre o número; mapa de pressão com legendas HTML traduzidas e nota sobre a
+  escala; rede de passes com sobrenome nos nós; estrelas de gol mantêm a cor do time; pênaltis StatsBomb com ✓/✗; nota quando
+  o gráfico mostra menos gols que o placar (gol contra) e quando Gols/xG do topo diferem do mapa (Seleção › Finalizações).
+
 ### Corrigido (auditoria UI/UX de 2026-11-30 — Fase 1; requer rebuild do gold das edições StatsBomb)
+- "Visão geral da partida": a legenda dos times (minúscula) ficava empilhada e colada
+  sobre as abas de período (grandes) com a nota "menor é melhor" espremida entre
+  elas. Agora é uma barra única (abas à esquerda, legenda à direita, mesma escala
+  tipográfica) e a nota virou uma legenda própria abaixo; o 2026 (sem abas) mantém
+  a legenda de largura total com divisor.
 - "Caminho do mata-mata" (Home) mostra o placar das partidas encerradas no lugar
   de "Encerrado" repetido em toda linha, e os pênaltis ganham o placar da
   disputa ("Inglaterra nos pênaltis (4–3)").

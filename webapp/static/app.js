@@ -77,6 +77,8 @@
   const isObject = value => value && typeof value === "object" && !Array.isArray(value);
   const entries = value => isObject(value) ? Object.entries(value) : [];
   const number = value => {
+    // Number(null) e Number("") dão 0: dado ausente não pode virar zero (rankings "menor é melhor" premiavam o 0).
+    if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
   };
@@ -122,15 +124,47 @@
     "gols": "gol", "finalizações": "finalização", "assistências": "assistência", "chutes": "chute",
     "jogos": "jogo", "partidas": "partida", "defesas": "defesa", "minutos": "minuto", "passes certos": "passe certo",
     "desarmes": "desarme", "interceptações": "interceptação", "pênaltis": "pênalti", "seleções": "seleção",
+    "ações defensivas": "ação defensiva", "ações": "ação", "cobranças de pênalti": "cobrança de pênalti",
+    "vitórias": "vitória", "derrotas": "derrota", "empates": "empate", "gols marcados": "gol marcado",
+    "gols sofridos": "gol sofrido", "cartões amarelos": "cartão amarelo", "cartões vermelhos": "cartão vermelho",
+    "cartões": "cartão", "passes para finalização": "passe para finalização", "passes": "passe", "cortes": "corte",
+    "faltas": "falta", "pressões": "pressão", "recuperações": "recuperação", "duelos": "duelo",
+    "chutes no alvo": "chute no alvo", "jogadores": "jogador", "jogadoras": "jogadora",
   };
-  const SINGULAR_COUNT_PATTERN = new RegExp(`(?<![\\d.,])1 (${Object.keys(SINGULAR_COUNT_NOUNS).join("|")})(?![\\p{L}])`, "gu");
+  // Longest first: "1 ações defensivas" must not stop at "1 ação defensivas".
+  const SINGULAR_COUNT_PATTERN = new RegExp(`(?<![\\d.,])1 (${Object.keys(SINGULAR_COUNT_NOUNS).sort((a, b) => b.length - a.length).join("|")})(?![\\p{L}])`, "gu");
   function agreeSingular(value) {
     return value.includes("1 ") ? value.replace(SINGULAR_COUNT_PATTERN, (_match, noun) => `1 ${SINGULAR_COUNT_NOUNS[noun]}`) : value;
+  }
+  // Women's editions, free text: "197 jogadores", "Rankings de jogadores", "Todos os jogadores", "um jogador"... Exact
+  // matches live in FEMININE_LABELS; this handles the nouns when they sit inside a longer phrase, and the articles
+  // and pronouns that must agree with them. Player names are never touched (no name contains the word "jogador").
+  const FEMININE_DETERMINERS = {
+    "todos os": "todas as", "todos": "todas", "os": "as", "o": "a", "um": "uma", "uns": "umas", "outro": "outra",
+    "outros": "outras", "nenhum": "nenhuma", "do": "da", "dos": "das", "no": "na", "nos": "nas", "ao": "à", "aos": "às",
+    "pelo": "pela", "pelos": "pelas", "esse": "essa", "esses": "essas", "este": "esta", "estes": "estas",
+  };
+  const PEOPLE_NOUN_PATTERN = /\bjogador(es)?\b/gi;
+  const PEOPLE_PHRASE_PATTERN = new RegExp(
+    `\\b(${Object.keys(FEMININE_DETERMINERS).sort((a, b) => b.length - a.length).join("|")}) ((?:melhor|pior|mesmo|outro|outros) )?(jogadoras?)\\b`, "gi");
+  function feminizePeople(value) {
+    if (!/jogador/i.test(value)) return value;
+    const nouns = value.replace(PEOPLE_NOUN_PATTERN, (match, plural) => {
+      const base = `jogadora${plural ? "s" : ""}`;
+      return match[0] === match[0].toUpperCase() ? base[0].toUpperCase() + base.slice(1) : base;
+    });
+    return nouns.replace(PEOPLE_PHRASE_PATTERN, (match, determiner, adjective = "", noun) => {
+      const feminine = FEMININE_DETERMINERS[determiner.toLowerCase()];
+      const cased = determiner[0] === determiner[0].toUpperCase() ? feminine[0].toUpperCase() + feminine.slice(1) : feminine;
+      const adj = adjective.replace(/^outros? $/i, found => (found.trim().toLowerCase() === "outros" ? "outras " : "outra "));
+      return `${cased} ${adj}${noun}`;
+    });
   }
   function localizeLabel(value) {
     if (typeof value !== "string") return value;
     const simplified = SIMPLIFIED_ROLE_LABELS[value] ?? value;
-    return agreeSingular(isWomenEdition() ? (FEMININE_LABELS[simplified] ?? simplified) : simplified);
+    if (!isWomenEdition()) return agreeSingular(simplified);
+    return agreeSingular(FEMININE_LABELS[simplified] ?? feminizePeople(simplified));
   }
   // "Copa do Mundo Feminina" / "Copa do Mundo Masculina" — always spelled out, in every edition.
   function competitionName(edition) {
@@ -146,6 +180,7 @@
       else if (key === "placeholder") element.placeholder = localizeLabel(value);
       else if (key === "style") element.style.cssText = value;
       else if (key === "aria-label") element.setAttribute(key, localizeLabel(value));
+      else if (key === "title") element.title = localizeLabel(String(value));
       else if (key.startsWith("aria-") || key.startsWith("data-") || key === "role") element.setAttribute(key, value);
       else element[key] = value;
     });
@@ -279,6 +314,11 @@
     navigate();
   }
 
+  // Programmatic smooth scrolling ignores the CSS media query, so honour prefers-reduced-motion here.
+  function scrollBehavior() {
+    return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+  }
+
   function isPlainNavigationClick(event) {
     return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
   }
@@ -382,7 +422,7 @@
             node("a", { href: "https://github.com/statsbomb/open-data/blob/master/LICENSE.pdf", target: "_blank", rel: "noopener", text: "termos da StatsBomb" }),
             node("span", { text: ". Mais em " }),
           ]
-        : [node("span", { text: "Créditos, fontes e metodologia na página " })]),
+        : [node("span", { text: "Dados: TheStatsAPI. Créditos, fontes e metodologia na página " })]),
       node("a", { href: "/about", text: "Sobre" }),
       node("span", { text: " · " }),
       node("a", { href: "/about#glossario", text: "Glossário de siglas" }),
@@ -452,7 +492,12 @@
     ));
   }
 
+  // The StatsBomb editions serve metrics as decimal STRINGS ("4.234", "657.7"); printed as-is a pt-BR reader
+  // takes "4.234 xG" for four thousand. Only strings with a decimal point are converted, so ids/years stay.
+  const DECIMAL_STRING = /^-?\d+\.\d+$/;
+
   function formatValue(value) {
+    if (typeof value === "string" && DECIMAL_STRING.test(value)) value = Number(value);
     if (typeof value === "number") return new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 }).format(value);
     if (typeof value === "boolean") return value ? "Sim" : "Não";
     return text(value);
@@ -491,7 +536,12 @@
     goals_per_game: "Gols por jogo", xg_per_game: "xG por jogo",
     shots_per_game: "Finalizações por jogo", yellow_cards_per_game: "Cartões por jogo",
     high_turnovers: "Recuperações no campo ofensivo", passes_under_pressure: "Passes sob pressão",
-    ppda: "PPDA (intensidade de marcação)", counterpressures: "Counterpress",
+    // Keys that reach aria-labels ("Ranking de …", "Distribuição de …") from the creation profile and the player
+    // explorer: without an entry the fallback printed the English key ("Key Passes", "Xa").
+    key_passes: "Passes para finalização", xa: "xA", assists: "Assistências", progressive_passes: "Passes progressivos",
+    progressive_carries: "Conduções progressivas", big_chances_created: "Grandes chances criadas",
+    defensive_actions: "Ações defensivas", shot_conversion: "Conversão de finalizações",
+    ppda: "PPDA (intensidade de marcação)", counterpressures: "Contrapressão",
   };
   const metricName = key => metricNames[key] || label(key);
   const METRIC_FORMULAS = {
@@ -666,14 +716,17 @@
     return result;
   };
 
-  function flagNode(team, className = "flag-mini") {
+  // `decorative`: the flag sits right next to the team's name (teamLabel), so announcing "Bandeira de Bélgica" before
+  // "Bélgica" only doubled every team name for screen readers. A lone flag keeps its description.
+  function flagNode(team, className = "flag-mini", { decorative = false } = {}) {
     const name = typeof team === "string" ? team : rawTeamName(team);
     const sourceName = typeof team === "string" ? team : first(team, ["api_team_name", "team_name", "name"], name);
     const code = teamCode(sourceName);
     const translated = displayTeamName(name);
     if (availableFlagCodes.has(code)) {
-      return node("img", { class: className, src: `/static/flags/${code}.svg`, alt: `Bandeira de ${translated}`, loading: "lazy" });
+      return node("img", { class: className, src: `/static/flags/${code}.svg`, alt: decorative ? "" : `Bandeira de ${translated}`, loading: "lazy" });
     }
+    if (decorative) return node("span", { class: `${className} flag-fallback`, text: code.toUpperCase(), "aria-hidden": "true" });
     return node("span", { class: `${className} flag-fallback`, text: code.toUpperCase(), "aria-label": `Bandeira indisponível: ${translated}` });
   }
 
@@ -694,7 +747,7 @@
     const name = personName(player);
     const initials = name.split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase() || "?";
     const fallback = node("span", { text: initials, "aria-hidden": "true" });
-    const wrapper = node("span", { class: "player-profile-photo", "aria-label": `Foto de ${name}` }, fallback);
+    const wrapper = node("span", { class: "player-profile-photo" }, fallback);
     const source = player?.photo_asset_path
       ? `/static/${String(player.photo_asset_path).replace(/^\/?static\//, "")}`
       : player?.photo_url;
@@ -709,7 +762,7 @@
   function teamLabel(team, className = "team-label") {
     const name = typeof team === "string" ? team : rawTeamName(team);
     return node("span", { class: className, title: displayTeamName(name) }, [
-      flagNode(team),
+      flagNode(team, "flag-mini", { decorative: true }),
       node("span", { text: displayTeamName(name) }),
     ]);
   }
@@ -831,7 +884,7 @@
     if (!total) return emptyState(`Sem dados para ${metricName(valueKey)}`, "Esta métrica não está disponível no recorte selecionado.");
     const size = 200, outer = 92, inner = 60, center = size / 2;
     const point = (radius, angle) => [center + radius * Math.cos(angle), center + radius * Math.sin(angle)];
-    const svg = svgNode("svg", { viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": `Distribuição de ${metricName(valueKey)}: ${clean.map(({ item, value }) => `${name(item)} ${formatValue(Math.round(value / total * 1000) / 10)}%`).join(", ")}` });
+    const svg = svgNode("svg", { viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": `Distribuição de ${metricNames[valueKey] ? metricName(valueKey) : caption}: ${clean.map(({ item, value }) => `${name(item)} ${formatValue(Math.round(value / total * 1000) / 10)}%`).join(", ")}` });
     let angle = -Math.PI / 2;
     clean.forEach(({ item, value }, index) => {
       const fraction = value / total;
@@ -941,7 +994,8 @@
     const date = first(match, ["match_date", "date"], null);
     const goals = Array.isArray(match?.goals) ? match.goals : [];
     const stadium = first(match, ["stadium", "venue"], null);
-    const venueCity = first(match, ["venue_city"], null);
+    const venueCityRaw = first(match, ["venue_city"], null);
+    const venueCity = venueCityRaw ? (VENUE_CITY_LABELS[venueCityRaw] || venueCityRaw) : null;
     const stadiumLabel = stadium && venueCity ? `${stadium} · ${venueCity}` : stadium;
     const referee = first(match, ["referee", "main_referee"], null);
     const penalties = metricAvailable(match?.penalty_home_score) && metricAvailable(match?.penalty_away_score);
@@ -970,7 +1024,7 @@
         node("strong", {}, teamSurface(away, match?.away_team_id)),
       ]),
       penalties ? node("p", { class: "score-penalties is-verdict", text: penaltyVerdict(match) }) : null,
-      hero && match?.stage && !match?.group_name ? routeLink("Ver chaveamento →", "competition", null, { className: "action-link score-bracket-cta" }) : null,
+      hero && match?.stage && !matchGroupName(match) ? routeLink("Ver chaveamento →", "competition", null, { className: "action-link score-bracket-cta" }) : null,
       goals.length ? node("ol", { class: "score-goals", "aria-label": "Gols da partida" }, goals.map(goal => node("li", {
         class: goal.team_name === away ? "away" : "home",
       }, [
@@ -1043,7 +1097,7 @@
 
   function svgNode(tag, attributes = {}, content = null) {
     const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    entries(attributes).forEach(([key, value]) => element.setAttribute(key, value));
+    entries(attributes).forEach(([key, value]) => element.setAttribute(key, key === "aria-label" || key === "title" ? localizeLabel(String(value)) : value));
     if (content !== null) element.textContent = text(content);
     return element;
   }
@@ -1082,9 +1136,12 @@
     { term: "Passes para finalização", pattern: /^(passes para finalização|passes-chave|passes chave)/i, definition: "Passes que deram origem diretamente a uma finalização do companheiro." },
     { term: "Passes sob pressão", pattern: /^passes sob pressão/i, definition: "Passes feitos com um adversário pressionando o jogador; o percentual mostra quantos deles foram certos." },
     { term: "Influência", pattern: /^influência\b/i, definition: "Nota de 0 a 100 calculada por este produto a partir das estatísticas da partida, comparando o jogador com outros da mesma função. Não é a nota da fonte dos dados." },
+    { term: "Impacto", pattern: /^impacto\b/i, definition: "Nota de 0 a 100 do peso do jogador na partida, calculada por este produto a partir de gols, assistências, xG, xA, finalizações no alvo, passes para finalização e ações defensivas. Não é uma nota da fonte dos dados." },
+    { term: "Momentum", pattern: /^momentum\b/i, definition: "Volume de jogo de cada seleção em janelas de poucos minutos, conforme a métrica escolhida na aba (xG, finalizações, pressão ou progressão). Barra maior significa mais ação naquele trecho; não é um modelo de posse de bola." },
+    { term: "VAR", pattern: /^(VAR|revisões? do VAR)\b/i, definition: "Árbitro assistente de vídeo: revisa lances de gol, pênalti, cartão vermelho direto e erro de identidade. A linha do tempo marca cada revisão." },
     { term: "Conversão", pattern: /^conversão/i, definition: "Percentual de finalizações que viraram gol (gols divididos por finalizações)." },
     { term: "Por 90 minutos", pattern: /^(.{0,24}\/\s?90\b|.{0,24}por 90\b)/i, definition: "Valor normalizado para 90 minutos em campo, para comparar quem jogou tempos diferentes. Rankings por 90 exigem um mínimo de minutos." },
-    { term: "Clean sheets", pattern: /^(clean sheets?|jogos sem sofrer gols)/i, definition: "Jogos em que a equipe não sofreu gols." },
+    { term: "Jogos sem sofrer gols", pattern: /^(clean sheets?|jogos sem sofrer gols)/i, definition: "Jogos em que a equipe não sofreu gols." },
     { term: "Percentil", pattern: /^percentil/i, definition: "Posição entre os jogadores comparados: percentil 80 significa estar acima de 80% do grupo da mesma função." },
   ];
 
@@ -1154,7 +1211,7 @@
       if (!svg.getAttribute("aria-label")) svg.setAttribute("aria-label", svg.querySelector("title")?.textContent || "Gráfico");
       if (svg.dataset.chartAlt === "provided" || !labels.length) return;
       svg.insertAdjacentElement("afterend", node("details", { class: "chart-text-alternative" }, [
-        node("summary", { text: `Ver os ${labels.length} pontos do gráfico em texto` }),
+        node("summary", { text: `Ver ${labels.length > 500 ? "os primeiros 500 de " : "os "}${labels.length} pontos do gráfico em texto` }),
         node("ol", {}, labels.slice(0, 500).map(text => node("li", { text }))),
       ]));
     });
@@ -1188,8 +1245,9 @@
     return tablist;
   }
 
-  function attachChartTooltip(element, content) {
-    if (!content) return element;
+  function attachChartTooltip(element, rawContent) {
+    if (!rawContent) return element;
+    const content = typeof rawContent === "string" ? localizeLabel(rawContent) : rawContent;
     element.setAttribute("data-chart-tooltip", content);
     const show = event => {
       const tooltip = chartTooltip();
@@ -1212,7 +1270,7 @@
     return element;
   }
 
-  function scatterEntityMarker(item, { cx, cy, kind, selected = false, tooltip, onSelect = null, dense = false, plain = false }) {
+  function scatterEntityMarker(item, { cx, cy, kind, selected = false, tooltip, onSelect = null, dense = false, plain = false, scale = 1 }) {
     const isPlayer = kind === "player";
     const entityId = isPlayer ? item?.player_id : item?.team_id;
     const href = entityId ? profileHref(kind, entityId) : null;
@@ -1250,7 +1308,7 @@
     const photoSource = isPlayer ? playerPhotoSource(item) : null;
     const imageSource = photoSource || flagSource;
     const group = svgNode("g", {
-      transform: `translate(${cx} ${cy})`,
+      transform: scale === 1 ? `translate(${cx} ${cy})` : `translate(${cx} ${cy}) scale(${scale})`,
       class: `scatter-entity-marker is-${kind}${selected ? " is-selected" : ""}${dense && !selected ? " is-dense" : ""}`,
       tabindex: "0", role: "button", "aria-pressed": String(selected), "aria-label": tooltip,
     });
@@ -1307,7 +1365,10 @@
     "throw-in-set-piece": "Lateral ensaiado", "throw_in_set_piece": "Lateral ensaiado",
     "free-kick": "Falta", "free_kick": "Falta", "free kick": "Falta",
     penalty: "Pênalti", shootout: "Disputa de pênaltis", rebound: "Rebote",
+    "kick-off": "Saída de bola", "kick_off": "Saída de bola", "kick off": "Saída de bola",
   };
+  // Host cities as the source spells them -> how a Brazilian reader knows them ("Miami Garden" is a typo of the source).
+  const VENUE_CITY_LABELS = { "Mexico City": "Cidade do México", "Philadelphia": "Filadélfia", "Miami Garden": "Miami Gardens", "New York": "Nova York" };
 
   function shotKey(shot) {
     return String(first(shot, ["shot_id", "id"], [shot?.team_name, shot?.player_name, shot?.minute, shot?.x, shot?.y].join("|")));
@@ -1522,7 +1583,7 @@
     if (!passes.length) return emptyState("Mapa de passes indisponível", "Não há passes progressivos com coordenadas para esta partida.");
     const svg = pitchBaseSvg({
       ariaLabel: `Campo com ${passes.length} passes progressivos`,
-      title: "Passes progressivos — avançam pelo menos 10m em direção ao gol ou entram no terço final.",
+      title: "Passes progressivos — avançam pelo menos cerca de 9 m em direção ao gol ou entram no terço final.",
       style: matchPalette(home, away, kits),
     });
     passes.forEach(({ item, x, y, endX, endY, teamIndex }) => {
@@ -1597,18 +1658,22 @@
   // visual parity with the reference Aula_Cbf dashboard over a pure-SVG
   // frontend). Generated on request, not cached client-side beyond the
   // browser's own HTTP cache (`Cache-Control` set server-side).
-  function pressureMapImage(year, matchId, hasPressures) {
+  function pressureMapImage(year, matchId, hasPressures, match = null, actionEvents = []) {
     if (!hasPressures) return emptyState("Mapa de pressão indisponível", "Não há eventos de pressão com coordenadas para esta partida.");
+    const pressureCount = team => (actionEvents || []).filter(event => event.event_type === "Pressure" && event.team_name === team && number(event.x) !== null && number(event.y) !== null).length;
+    const caption = team => node("span", {}, [node("strong", { text: displayTeamName(team) }), ` · ${formatValue(pressureCount(team))} ${pressureCount(team) === 1 ? "pressão" : "pressões"}`]);
     return node("div", { class: "pressure-map-image-wrap" }, [
+      match?.home_team && match?.away_team ? node("div", { class: "pressure-map-captions" }, [caption(match.home_team), caption(match.away_team)]) : null,
       node("img", {
         src: `/api/editions/${year}/matches/${matchId}/pressure-map.png`,
         alt: "Mapa de densidade de pressões por seleção, gerado a partir dos eventos da partida.",
         loading: "lazy",
-        // Intrinsic size of the rendered PNG (12x5.2 in at 120 dpi): reserves the space before the image
-        // arrives, so the section stops jumping from 150 px to 630 px when it loads (CLS 0.129 in the audit).
+        // Intrinsic size of the rendered PNG (12x4.2 in at 120 dpi): reserves the space before the image
+        // arrives, so the section stops jumping from 150 px to 504 px when it loads (CLS 0.129 in the audit).
         width: 1440,
-        height: 624,
+        height: 504,
       }),
+      node("p", { class: "comparison-note", text: "Cada seleção tem a própria escala de cor: compare as zonas dentro de cada campo (mais escuro = mais pressões ali), não a intensidade entre os dois campos. Cada seleção ataca para a direita." }),
     ]);
   }
 
@@ -1696,6 +1761,9 @@
         });
         svg.append(attachChartTooltip(line, tooltip));
       });
+      // Sobrenome ao lado de cada nó (antes só o tooltip identificava o jogador — inexistente no toque). Rótulos que se
+      // cobririam descem um degrau; nó de pouco volume que ainda assim colidiria fica sem rótulo (o tooltip segue).
+      const placedNames = [];
       network.nodes.forEach(item => {
         const radius = Math.max(1.4, item.passes / maxPasses * 4.2);
         const tooltip = `${item.name} · ${item.passes} passe${item.passes === 1 ? "" : "s"}`;
@@ -1704,6 +1772,12 @@
           tabindex: "0", "aria-label": tooltip,
         });
         svg.append(attachChartTooltip(circle, tooltip));
+        const label = goalLabelName(item.name), halfWidth = label.length * 0.82;
+        let labelY = item.y + radius + 3.2;
+        for (let attempt = 0; attempt < 3 && placedNames.some(slot => Math.abs(slot.x - item.x) < halfWidth + slot.half && Math.abs(slot.y - labelY) < 3.1); attempt += 1) labelY += 3.1;
+        if (placedNames.some(slot => Math.abs(slot.x - item.x) < halfWidth + slot.half && Math.abs(slot.y - labelY) < 3.1) || labelY > 78.5) return;
+        placedNames.push({ x: item.x, y: labelY, half: halfWidth });
+        svg.append(svgNode("text", { x: Math.max(halfWidth + 1, Math.min(119 - halfWidth, item.x)), y: labelY, class: "network-node-label", "text-anchor": "middle", "aria-hidden": "true" }, label));
       });
       return node("div", { class: "pitch-wrap team-split-panel" }, [
         node("p", { class: "team-split-label", text: `${displayTeamName(teamName)} · ${network.nodes.length} jogadores` }),
@@ -1723,7 +1797,10 @@
         away ? renderTeamNetwork(away, 1, mode) : null,
       ].filter(Boolean);
       return panels.length
-        ? node("div", { class: "team-split-grid" }, panels)
+        ? node("div", {}, [
+          node("div", { class: "team-split-grid" }, panels),
+          node("p", { class: "comparison-note", text: "Cada círculo é um jogador, na posição média em que deu os passes; o tamanho mostra quantos passes ele deu e a espessura da linha, quantas trocas houve entre os dois." }),
+        ])
         : emptyState("Rede de passes indisponível", modeEmptyText[mode]);
     }
     if (!hasStarterData && !hasFinishedData) return drawPanels("volume");
@@ -1782,17 +1859,22 @@
       x: scaleY(goalY0), y: scaleZ(goalZ1), width: scaleY(goalY1) - scaleY(goalY0), height: scaleZ(goalZ0) - scaleZ(goalZ1),
       class: "goal-frame",
     }));
+    const penaltyTeams = [...new Set(penalties.map(shot => shot.team_name).filter(Boolean))];
     penalties.forEach(shot => {
       const cy = scaleY(number(shot.shot_end_y));
       const cz = scaleZ(Math.max(0, number(shot.shot_end_z) || 0));
       const goal = Boolean(shot.is_goal) || String(shot.shot_outcome).toLowerCase() === "goal";
       const outcome = SHOT_OUTCOME_LABELS[String(shot.shot_outcome || "").toLowerCase()] || (goal ? "Gol" : "Não converteu");
       const tooltip = `${shot.player_name || "Jogador"} · ${displayTeamName(shot.team_name)} · ${isShootoutKick(shot) ? "disputa de pênaltis" : clockLabel(shot)} · ${outcome}`;
+      // Cor sozinha não separa gol de erro para quem tem daltonismo: ✓/✗ dentro do ponto, e o contorno leva a cor da seleção.
+      const teamIndex = Math.max(0, penaltyTeams.indexOf(shot.team_name));
       const point = svgNode("circle", {
-        cx: cy, cy: cz, r: 8, class: `penalty-point${goal ? " is-goal" : " is-miss"}`,
+        cx: cy, cy: cz, r: 10, class: `penalty-point${goal ? " is-goal" : " is-miss"}`,
+        style: `stroke:${teamColor(shot.team_name, teamIndex)}`,
         tabindex: "0", "aria-label": tooltip,
       });
       svg.append(attachChartTooltip(point, tooltip));
+      svg.append(svgNode("text", { x: cy, y: cz + 4.5, class: "penalty-glyph", "text-anchor": "middle", "aria-hidden": "true" }, goal ? "✓" : "✗"));
     });
     const converted = penalties.filter(shot => Boolean(shot.is_goal) || String(shot.shot_outcome).toLowerCase() === "goal").length;
     const shootoutScore = match && metricAvailable(match.penalty_home_score) && metricAvailable(match.penalty_away_score)
@@ -1802,8 +1884,9 @@
       shootoutScore ? node("p", { class: "penalty-map-score", text: shootoutScore }) : null,
       svg,
       node("div", { class: "chart-legend" }, [
-        node("span", {}, [node("i", { class: "legend-dot is-goal-dot" }), "Gol"]),
-        node("span", {}, [node("i", { class: "legend-dot is-miss-dot" }), "Não converteu"]),
+        node("span", {}, [node("i", { class: "legend-dot is-goal-dot" }), "✓ Gol"]),
+        node("span", {}, [node("i", { class: "legend-dot is-miss-dot" }), "✗ Não converteu"]),
+        ...penaltyTeams.map((team, index) => node("span", {}, [node("i", { class: "legend-dot", style: `background:transparent;border:2px solid ${teamColor(team, index)}` }), `Contorno: ${displayTeamName(team)}`])),
         node("span", { text: `${converted} de ${penalties.length} convertidos` }),
       ]),
     ]);
@@ -1982,6 +2065,21 @@
     ]);
   }
 
+  // Ticks de minuto em múltiplos de 15 (30 no celular): "0' 15' 30' 45' 60' 75' 90'", não "0' 23' 45' 68' 90'".
+  function minuteAxis(maxMinute, compact) {
+    const step = compact ? 30 : 15;
+    const end = Math.max(step * 3, Math.ceil(maxMinute / step) * step);
+    return { end, ticks: Array.from({ length: end / step + 1 }, (_, index) => index * step) };
+  }
+
+  // "Julio Enciso" → "Enciso"; "Virgil van Dijk" → "van Dijk": o rótulo do gol cabe ao lado da estrela.
+  function goalLabelName(name) {
+    const tokens = String(name || "").trim().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return "Gol";
+    const particles = new Set(["van", "von", "de", "da", "do", "dos", "di", "del", "el", "al", "ter", "ben", "bin", "le", "la"]);
+    return tokens.length >= 3 || (tokens.length === 2 && particles.has(tokens[0].toLowerCase())) ? tokens.slice(-2).join(" ") : tokens.at(-1);
+  }
+
   function xgFlowPlot(rows, kits = null) {
     const teams = [...new Set(rows.map(row => row.team_name).filter(Boolean))];
     const clean = rows
@@ -1996,32 +2094,36 @@
     if (!clean.length) {
       return emptyState("Fluxo de xG indisponível", "Selecione uma partida com finalizações e xG.");
     }
-    const width = 760, height = 360, pad = 48;
-    const maxMinute = Math.max(...clean.map(point => point.minute), 90);
-    const maxValue = Math.max(...clean.map(point => point.value), 1);
+    const g = scatterGeometry(360);
+    const minutes = minuteAxis(Math.max(...clean.map(point => point.minute), 90), g.compact);
+    const yDomain = niceDomain(0, Math.max(...clean.map(point => point.value), 0.5));
+    const plotWidth = g.width - g.left - g.right, plotHeight = g.height - g.top - g.bottom, plotBottom = g.height - g.bottom;
+    const xAt = minute => g.left + minute / minutes.end * plotWidth;
+    const yAt = value => plotBottom - (value - yDomain.min) / (yDomain.max - yDomain.min) * plotHeight;
     const svg = svgNode("svg", {
-      viewBox: `0 0 ${width} ${height}`,
+      viewBox: `0 0 ${g.width} ${g.height}`,
       role: "img",
-      "aria-label": "Fluxo acumulado de expected goals por equipe",
+      class: g.compact ? "scatter-compact" : "",
+      "aria-label": "Fluxo acumulado de gols esperados (xG) por equipe",
     });
     svg.append(svgNode("title", {}, "Evolução acumulada do xG durante a partida."));
-    for (let tick = 0; tick <= 4; tick += 1) {
-      const x = pad + (width - pad * 2) * tick / 4;
-      const y = height - pad - (height - pad * 2) * tick / 4;
-      svg.append(svgNode("line", { x1: x, y1: pad, x2: x, y2: height - pad, class: "chart-gridline" }));
-      svg.append(svgNode("line", { x1: pad, y1: y, x2: width - pad, y2: y, class: "chart-gridline" }));
-      svg.append(svgNode("text", { x, y: height - 17, class: "chart-axis", "text-anchor": "middle" }, `${Math.round(maxMinute * tick / 4)}'`));
-      svg.append(svgNode("text", { x: 36, y: y + 4, class: "chart-axis", "text-anchor": "end" }, formatValue(maxValue * tick / 4)));
-    }
+    minutes.ticks.forEach(minute => svg.append(
+      svgNode("line", { x1: xAt(minute), y1: g.top, x2: xAt(minute), y2: plotBottom, class: "chart-gridline" }),
+      svgNode("text", { x: xAt(minute), y: plotBottom + 17, class: "chart-axis", "text-anchor": "middle" }, `${minute}'`),
+    ));
+    yDomain.ticks.forEach(value => svg.append(
+      svgNode("line", { x1: g.left, y1: yAt(value), x2: g.width - g.right, y2: yAt(value), class: "chart-gridline" }),
+      svgNode("text", { x: g.left - 8, y: yAt(value) + 4, class: "chart-axis", "text-anchor": "end" }, formatValue(value)),
+    ));
+    scatterAxisTitles(svg, g, "Minuto", "xG acumulado");
+    const placedLabels = [];
     teams.forEach((team, teamIndex) => {
       const points = clean.filter(point => point.team === team);
       if (!points.length) return;
       const color = kitColor(kits, team, teamIndex);
-      let path = `M ${pad} ${height - pad}`;
+      let path = `M ${xAt(0)} ${yAt(0)}`;
       points.forEach(point => {
-        const x = pad + point.minute / maxMinute * (width - pad * 2);
-        const y = height - pad - point.value / maxValue * (height - pad * 2);
-        path += ` H ${x} V ${y}`;
+        path += ` H ${xAt(point.minute)} V ${yAt(point.value)}`;
       });
       const total = points.at(-1)?.value;
       const lineTooltip = `xG final · ${displayTeamName(team)}: ${formatValue(total)}`;
@@ -2036,8 +2138,8 @@
       svg.append(attachChartTooltip(line, lineTooltip));
       points.forEach(point => {
         if (point.item.is_terminal) return;
-        const cx = pad + point.minute / maxMinute * (width - pad * 2);
-        const cy = height - pad - point.value / maxValue * (height - pad * 2);
+        const cx = xAt(point.minute);
+        const cy = yAt(point.value);
         const marker = point.item.is_goal
           ? svgNode("polygon", {
             points: starPoints(cx, cy, 6, 0.22),
@@ -2061,11 +2163,16 @@
         const tooltip = `Fluxo de xG · ${displayTeamName(team)} · ${clockLabel(point.item)}${player}${chance} · acumulado ${formatValue(point.value)} xG`;
         svg.append(attachChartTooltip(marker, tooltip));
         if (point.item.is_goal) {
-          svg.append(svgNode("text", {
-            x: cx + 8,
-            y: cy - 8,
-            class: "xg-goal-label",
-          }, `${clockLabel(point.item)} ${point.item.player_name || "Gol"}`));
+          // Rótulos de gol vizinhos (80' e 81' na final de 2022) sobem um degrau em vez de se cobrirem; no fim do eixo
+          // o texto passa para a esquerda da estrela para não sair do gráfico.
+          const text = `${clockLabel(point.item)} ${goalLabelName(point.item.player_name)}`;
+          const labelWidth = text.length * 5.4 + 8;
+          const flip = cx + 8 + labelWidth > g.width - g.right + 6;
+          const x1 = flip ? cx - 8 - labelWidth : cx + 8, x2 = x1 + labelWidth;
+          let y = cy - 8;
+          for (let attempt = 0; attempt < 5 && placedLabels.some(slot => x1 < slot.x2 && slot.x1 < x2 && Math.abs(slot.y - y) < 11); attempt += 1) y -= 12;
+          placedLabels.push({ x1, x2, y });
+          svg.append(svgNode("text", { x: flip ? cx - 8 : cx + 8, y: Math.max(y, g.top + 8), class: "xg-goal-label", "text-anchor": flip ? "end" : "start" }, text));
         }
       });
     });
@@ -2087,7 +2194,7 @@
     {
       id: "pressure", label: "Pressão", unit: "ações",
       value: side => (number(side.pressures) || 0) + (number(side.counterpress) || 0),
-      note: "Pressões e counterpress por janela de 5 minutos, por equipe.",
+      note: "Pressões e contrapressões por janela de 5 minutos, por equipe.",
     },
     {
       id: "progression", label: "Progressão", unit: "ações",
@@ -2097,21 +2204,34 @@
   ];
 
   function momentumBarsChart(buckets, match, kits, mode, bucketMinutes) {
-    const width = 760, height = 260, pad = 48;
+    const g = scatterGeometry(260);
+    if (g.compact) g.height = 240;
+    g.bottom = 34;
     const maxValue = Math.max(...buckets.map(bucket => Math.max(mode.value(bucket.home), mode.value(bucket.away))), 0.1);
-    const barWidth = (width - pad * 2) / buckets.length;
-    const midY = height / 2;
+    // O eixo é simétrico (mandante para cima, visitante para baixo): os ticks do lado de cima valem para o de baixo.
+    const yDomain = niceDomain(0, maxValue, { zeroBase: true });
+    const plotWidth = g.width - g.left - g.right, plotTop = g.top, plotBottom = g.height - g.bottom;
+    const midY = (plotTop + plotBottom) / 2, half = (plotBottom - plotTop) / 2 - 2;
+    const barWidth = plotWidth / buckets.length;
     const homeColor = kitColor(kits, match?.home_team, 0);
     const awayColor = kitColor(kits, match?.away_team, 1);
-    const svg = svgNode("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": `Momentum da partida — ${mode.label}` });
+    const svg = svgNode("svg", { viewBox: `0 0 ${g.width} ${g.height}`, role: "img", class: g.compact ? "scatter-compact" : "", "aria-label": `Momentum da partida — ${mode.label}` });
     svg.append(svgNode("title", {}, mode.note));
-    svg.append(svgNode("line", { x1: pad, y1: midY, x2: width - pad, y2: midY, class: "chart-gridline" }));
+    const scale = value => value / yDomain.max * half;
+    yDomain.ticks.filter(value => value > 0).forEach(value => [-1, 1].forEach(direction => svg.append(
+      svgNode("line", { x1: g.left, y1: midY + direction * scale(value), x2: g.width - g.right, y2: midY + direction * scale(value), class: "chart-gridline" }),
+      svgNode("text", { x: g.left - 8, y: midY + direction * scale(value) + 4, class: "chart-axis", "text-anchor": "end" }, formatValue(value)),
+    )));
+    svg.append(
+      svgNode("line", { x1: g.left, y1: midY, x2: g.width - g.right, y2: midY, class: "chart-gridline" }),
+      svgNode("text", { x: g.left - 8, y: midY + 4, class: "chart-axis", "text-anchor": "end" }, "0"),
+    );
     buckets.forEach((bucket, index) => {
-      const x = pad + index * barWidth;
+      const x = g.left + index * barWidth;
       const homeValue = mode.value(bucket.home);
       const awayValue = mode.value(bucket.away);
-      const homeHeight = homeValue / maxValue * (midY - 10);
-      const awayHeight = awayValue / maxValue * (midY - 10);
+      const homeHeight = scale(homeValue);
+      const awayHeight = scale(awayValue);
       const tooltip = `${bucket.start}'–${bucket.end}' · ${displayTeamName(match?.home_team)}: ${formatValue(homeValue)} ${mode.unit} · ${displayTeamName(match?.away_team)}: ${formatValue(awayValue)} ${mode.unit}`;
       const homeBar = svgNode("rect", {
         x: x + 1, y: midY - homeHeight, width: Math.max(1, barWidth - 2), height: homeHeight,
@@ -2124,16 +2244,16 @@
       svg.append(attachChartTooltip(homeBar, tooltip));
       svg.append(attachChartTooltip(awayBar, tooltip));
     });
-    for (let tick = 0; tick <= 4; tick += 1) {
-      const x = pad + (width - pad * 2) * tick / 4;
-      const minute = Math.round(buckets.length * bucketMinutes * tick / 4);
-      svg.append(svgNode("text", { x, y: height - 8, class: "chart-axis", "text-anchor": "middle" }, `${minute}'`));
-    }
+    const minutes = minuteAxis(buckets.length * bucketMinutes, g.compact);
+    minutes.ticks.filter(minute => minute <= buckets.length * bucketMinutes).forEach(minute => svg.append(
+      svgNode("text", { x: g.left + minute / (buckets.length * bucketMinutes) * plotWidth, y: g.height - 12, class: "chart-axis", "text-anchor": "middle" }, `${minute}'`),
+    ));
+    svg.append(svgNode("text", { x: 11, y: midY, class: "chart-axis-title", transform: `rotate(-90 11 ${midY})`, "text-anchor": "middle" }, mode.unit));
     return node("div", { class: "svg-chart" }, [
       svg,
       node("div", { class: "comparison-team-legend", style: matchPalette(match?.home_team, match?.away_team, kits) }, [
-        node("span", {}, [node("i", { class: "legend-dot is-home" }), teamLabel(match?.home_team)]),
-        node("span", {}, [node("i", { class: "legend-dot is-away" }), teamLabel(match?.away_team)]),
+        node("span", {}, [node("i", { class: "legend-dot is-home" }), teamLabel(match?.home_team), node("small", { text: " (em cima)" })]),
+        node("span", {}, [node("i", { class: "legend-dot is-away" }), teamLabel(match?.away_team), node("small", { text: " (embaixo)" })]),
       ]),
     ]);
   }
@@ -2167,7 +2287,7 @@
     if (!rows.length) return emptyState("Comparação indisponível");
     const reserved = new Set(phase ? ["possession_state", "phase_name"] : ["metric", "unit", "section", "home_value", "away_value"]);
     const teams = [...new Set(rows.flatMap(row => Object.keys(row).filter(key => !reserved.has(key))))].slice(0, 2);
-    if (teams.length < 2) return emptyState("Comparação indisponível", "São necessárias duas equipes no contrato.");
+    if (teams.length < 2) return emptyState("Comparação indisponível", "Escolha duas seleções para comparar.");
     return node("div", { class: "mirror-chart", style: matchPalette(teams[0], teams[1]) }, [
       node("div", { class: "mirror-head" }, [
         node("strong", { text: displayTeamName(teams[0]) }), node("span", { text: "Métrica" }), node("strong", { text: displayTeamName(teams[1]) }),
@@ -2259,7 +2379,7 @@
   function renderOverview(data) {
     state.overviewData = data;
     const fragment = document.createDocumentFragment();
-    fragment.append(node("h1", { class: "sr-only", text: `Copa do Mundo ${state.year} — início` }));
+    fragment.append(node("h1", { class: "sr-only", text: `${competitionName(state.edition)} ${state.year} — início` }));
     const message = first(data, ["notice", "message", "coverage_message", "warning"]);
     if (message && !technicalTextPattern.test(message)) fragment.append(node("aside", { class: "notice", text: message }));
     const summary = homeSummaryStrip(data.summary || {});
@@ -2324,14 +2444,19 @@
   }
 
   function homeSummaryStrip(summary) {
+    // Name the champion once the edition is over (UX audit 2026-12-05: no finished edition said who won). Only when
+    // every match is done, so a running edition never crowns anyone early.
+    const finishedAll = number(summary.matches) > 0 && number(summary.finished) >= number(summary.matches);
+    const champion = finishedAll && metricAvailable(summary.champion) ? displayTeamName(summary.champion) : null;
     const metrics = [
+      ["Campeã", champion],
       ["Gols", summary.goals],
       ["Gols por jogo", summary.goals_per_match],
       ["xG total", summary.xg],
       ["xG por jogo", summary.xg_per_match],
       ["Finalizações", summary.shots],
       ["Conversão média", summary.shot_conversion, metricAvailable(summary.shot_conversion) ? `${formatValue(summary.shot_conversion)}%` : null],
-      ["Clean sheets", summary.clean_sheets],
+      ["Jogos sem sofrer gols", summary.clean_sheets],
       ["Jogadores utilizados", summary.players],
     ].filter(([, value]) => value !== null && value !== undefined);
     if (!metrics.length) return null;
@@ -2507,6 +2632,10 @@
       node("div", { class: "home-bracket-rounds" }, rounds.map(round => node("article", { class: "home-bracket-round" }, [
         node("header", {}, [node("small", { text: bracketRoundStatusLabel(round, summary) }), node("h3", { text: round.name })]),
         node("div", { class: "home-bracket-matches" }, (round.matches || []).slice(0, 4).map(match => homeBracketMatch(match, round.id))),
+        // The Home only samples 4 games per round; say so instead of letting 4 of 8 pass for the whole round.
+        (round.matches || []).length > 4
+          ? node("p", { class: "home-bracket-more", text: `Mostrando 4 de ${formatValue(round.matches.length)} jogos — a chave completa está em Competição.` })
+          : null,
       ]))),
       routeLink("Ver chave completa", "competition", null, { className: "home-bracket-cta", children: [
         node("span", { text: "Ver chave completa" }), node("span", { "aria-hidden": "true", text: "→" }),
@@ -2532,8 +2661,22 @@
     return new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(date);
   }
 
+  // Accessible name of a compact match row. It REPLACES the visible text, so it must carry what a sighted reader
+  // sees: the score (not just "X contra Y"), the shootout when there was one, and the phase.
+  function homeMatchRowLabel(match) {
+    const home = compactMatchSideLabel(match?.home, match?.home_team), away = compactMatchSideLabel(match?.away, match?.away_team);
+    const center = homeMatchCenter(match);
+    const scored = /^\d+–\d+$/.test(center);
+    const shootout = metricAvailable(match?.penalty_home_score) && metricAvailable(match?.penalty_away_score)
+      ? ` Decidido nos pênaltis por ${formatValue(match.penalty_home_score)} a ${formatValue(match.penalty_away_score)}.` : "";
+    const [homeGoals, awayGoals] = scored ? center.split("–") : [null, null];
+    const duel = scored ? `${home} ${homeGoals}, ${away} ${awayGoals}.` : `${home} contra ${away}.`;
+    const stage = homeStageLabel(match);
+    return `${duel}${shootout} ${stage ? `${stage}. ` : ""}${competitionMatchStatus(match)}.`;
+  }
+
   function homeStageLabel(match) {
-    if (match?.group_name) return `Grupo ${match.group_name}`;
+    if (matchGroupName(match)) return `Grupo ${matchGroupName(match)}`;
     // Normalized so both TheStatsAPI's slugs (round_of_16) and StatsBomb's
     // literal English stage names ("Round of 16", "Quarter-finals", "3rd
     // Place Final") land on the same key — StatsBomb matches used to fall
@@ -2581,7 +2724,7 @@
       class: `home-match-row${featured ? " is-featured" : ""}`,
       style: matchPalette(homeName, awayName),
       onclick: () => openMatchQuickView(match),
-      "aria-label": `${compactMatchSideLabel(match?.home, match?.home_team)} contra ${compactMatchSideLabel(match?.away, match?.away_team)}. ${competitionMatchStatus(match)}.`,
+      "aria-label": homeMatchRowLabel(match),
     }, [
       node("span", { class: "home-match-meta" }, [
         node("b", { text: competitionMatchStatus(match) }),
@@ -2734,7 +2877,7 @@
     if (metric.id === "goals_per_90") return `${formatValue(value)} gols/90`;
     if (metric.id === "most_on_target") return `${formatValue(value)} no alvo`;
     if (metric.id === "most_balanced_xg") return `Diferença de xG: ${value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    if (metric.id === "goals_minus_xg") return `${value > 0 ? "+" : ""}${formatValue(value)} gols - xG`;
+    if (metric.id === "goals_minus_xg") return `${value > 0 ? "+" : ""}${formatValue(value)} gols − xG`;
     if (metric.unit === "xG") return `${formatValue(value)} xG`;
     return `${formatValue(value)} ${singularizeUnit(value, metric.unit) || ""}`.trim();
   }
@@ -2884,7 +3027,7 @@
       { category: "Ataque", id: "xa", title: "xA", description: "Qualidade acumulada dos passes que geraram finalizações.", value: row => number(row.xa), unit: "xA" },
       { category: "Ataque", id: "shots", title: "Finalizações", description: "Volume total de chutes.", value: row => number(row.shots), unit: "chutes" },
       { category: "Ataque", id: "shots_on_target", title: "Finalizações no alvo", description: "Chutes que exigiram defesa ou terminaram em gol.", value: row => number(row.shots_on_target), unit: "no alvo" },
-      { category: "Ataque", id: "goals_minus_xg", title: "Gols - xG", description: "Diferença entre gols marcados e gols esperados.", value: row => number(row.goals_minus_xg), unit: "", signed: true },
+      { category: "Ataque", id: "goals_minus_xg", title: "Gols − xG", description: "Diferença entre gols marcados e gols esperados.", value: row => number(row.goals_minus_xg), unit: "", signed: true },
       { category: "Ataque", id: "xg_per_shot", title: "xG por finalização", description: "Qualidade média das chances.", eligibility: "Mínimo de 5 finalizações", eligible: row => number(row.shots) >= 5, value: row => number(row.xg_per_shot), unit: "xG" },
       { category: "Ataque", id: "conversion", title: "Conversão", description: "Percentual de chutes transformados em gol.", eligibility: "Mínimo de 5 finalizações", eligible: row => number(row.shots) >= 5, value: row => number(row.shot_conversion), unit: "%" },
       { category: "Por 90", id: "goal_involvements_per_90", title: "Participações em gols por 90", description: "Gols e assistências normalizados para 90 minutos.", eligibility: "Mínimo de 90 minutos", eligible: row => number(row.minutes_played) >= 90, value: row => number(row.goal_involvements_per_90), unit: "por 90" },
@@ -2929,7 +3072,7 @@
       { category: "Domínio", id: "goal_difference", title: "Saldo de gols", description: "Gols marcados menos gols sofridos.", value: row => number(row.goal_difference), unit: "gols", signed: true },
       { category: "Domínio", id: "xg_difference", title: "Saldo de xG", description: "xG criado menos xG cedido.", value: row => number(row.xg_difference), unit: "xG", signed: true },
       { category: "Domínio", id: "shot_difference", title: "Saldo de finalizações", description: "Finalizações feitas menos finalizações sofridas.", value: row => number(row.shot_difference), unit: "chutes", signed: true },
-      { category: "Domínio", id: "goals_minus_xg", title: "Gols - xG", description: "Diferença entre gols marcados e gols esperados.", value: row => number(row.goals_minus_xg), unit: "", signed: true },
+      { category: "Domínio", id: "goals_minus_xg", title: "Gols − xG", description: "Diferença entre gols marcados e gols esperados.", value: row => number(row.goals_minus_xg), unit: "", signed: true },
       { category: "Posse e passe", id: "average_possession", title: "Posse média", description: "Média de posse de bola nas partidas com dados disponíveis.", value: row => number(row.average_possession), unit: "%" },
       { category: "Posse e passe", id: "accurate_passes", title: "Passes certos", description: "Total de passes completos.", value: row => number(row.accurate_passes), unit: "passes" },
       { category: "Posse e passe", id: "pass_accuracy", title: "Precisão de passe", description: "Percentual de passes completos.", eligibility: "Mínimo de 100 passes tentados", eligible: row => number(row.passes) >= 100, value: row => number(row.pass_accuracy), unit: "%" },
@@ -2940,7 +3083,7 @@
       { category: "Sem bola", id: "clearances", title: "Cortes", description: "Total de cortes defensivos.", value: row => number(row.clearances), unit: "cortes" },
       { category: "Disciplina", id: "fouls_per_game", title: "Menos faltas por jogo", description: "Faltas médias cometidas por partida.", eligibility: "Mínimo de 2 jogos", eligible: row => number(row.played) >= 2, value: row => number(row.fouls_per_game), unit: "por jogo", ascending: true },
       { category: "Disciplina", id: "yellow_cards_per_game", title: "Menos cartões amarelos por jogo", description: "Cartões amarelos médios recebidos por partida.", eligibility: "Mínimo de 2 jogos", eligible: row => number(row.played) >= 2, value: row => number(row.yellow_cards_per_game), unit: "por jogo", ascending: true },
-      { category: "Disciplina", id: "red_cards", title: "Menos cartões vermelhos", description: "Total de cartões vermelhos recebidos na competição.", value: row => number(row.red_cards), unit: "vermelhos", ascending: true },
+      { category: "Disciplina", id: "red_cards", title: "Menos cartões vermelhos", description: "Total de cartões vermelhos recebidos na competição.", value: row => number(row.red_cards), unit: "cartões vermelhos", ascending: true },
     ];
   }
 
@@ -2958,6 +3101,9 @@
       .filter(row => !definition.eligible || definition.eligible(row))
       .map(row => ({ ...row, analysis_value: definition.value(row) }))
       .filter(row => {
+        // `number(null)` vira 0 (Number(null) === 0): sem este teste, métrica ausente entrava no ranking
+        // "menor é melhor" como se fosse zero (ex.: "Finalizações sofridas" nas edições StatsBomb).
+        if (row.analysis_value === null || row.analysis_value === undefined || row.analysis_value === "") return false;
         const value = number(row.analysis_value);
         // For "lower is better" metrics (fewest fouls, fewest cards conceded, etc.) zero is
         // usually the headline-worthy value, not a sign of "no data" — only exclude zero for
@@ -3080,8 +3226,8 @@
       scorer ? { kicker: "Artilheiro", player: scorer, value: `${formatValue(scorer.goals)} gols`, detail: `${formatValue(scorer.xg)} xG · ${formatValue(scorer.minutes_played)} min` } : null,
       topXg ? { kicker: "Maior xG", player: topXg, value: `${formatValue(topXg.xg)} xG`, detail: `${formatValue(topXg.goals)} gols · ${formatValue(topXg.shots)} finalizações` } : null,
       creator ? { kicker: "Melhor criador", player: creator, value: `${formatValue(creator.xa)} xA`, detail: `${formatValue(creator.assists)} assistências · ${formatValue(creator.key_passes)} passes para finalização` } : null,
-      efficient ? { kicker: "Acima do esperado", player: efficient, value: `${number(efficient.goals_minus_xg) > 0 ? "+" : ""}${formatValue(efficient.goals_minus_xg)} gols - xG`, detail: `${formatValue(efficient.goals)} gols em ${formatValue(efficient.shots)} finalizações` } : null,
-      volume ? { kicker: "Maior volume", player: volume, value: `${formatValue(volume.shots)} finalizações`, detail: `${formatValue(volume.shots_on_target)} no alvo · ${formatValue(volume.xg)} xG` } : null,
+      efficient ? { kicker: "Acima do esperado", player: efficient, value: `${number(efficient.goals_minus_xg) > 0 ? "+" : ""}${formatValue(efficient.goals_minus_xg)} gols − xG`, detail: `${formatValue(efficient.goals)} gols em ${formatValue(efficient.shots)} finalizações` } : null,
+      volume ? { kicker: "Maior volume", player: volume, value: `${formatValue(volume.shots)} finalizações`, detail: [metricAvailable(volume.shots_on_target) ? `${formatValue(volume.shots_on_target)} no alvo` : null, `${formatValue(volume.xg)} xG`].filter(Boolean).join(" · ") } : null,
       keeper ? { kicker: "Goleiro em destaque", player: keeper, value: `${formatValue(keeper.saves)} defesas`, detail: `${formatValue(keeper.minutes_played)} min` } : null,
     ].filter(Boolean);
     if (!highlights.length) return null;
@@ -3127,6 +3273,12 @@
     })));
     draw();
     return node("div", { class: "player-comparison-map" }, [node("div", { class: "player-comparison-toolbar" }, [tabs]), description, host]);
+  }
+
+  function collapsibleFilters(controls, summaryText = "Filtros") {
+    const details = node("details", { class: "filters-disclosure" }, [node("summary", { text: summaryText }), controls]);
+    details.open = !window.matchMedia?.("(max-width: 640px)").matches;
+    return details;
   }
 
   function playerOverviewExperience(data) {
@@ -3180,7 +3332,7 @@
       });
     }
     function draw() {
-      const rows = filtered(); count.textContent = `${rows.length} jogadores`;
+      const rows = filtered(); count.textContent = `${formatValue(rows.length)} jogadores`;
       comparisonHost.replaceChildren(playerComparisonMap(rows, player => goToProfile("player", player.player_id)));
       positionHost.replaceChildren(playerPositionDistribution(rows));
       creationHost.replaceChildren(playerCreationProfile(rows) || emptyState("Perfil de criação indisponível", "Não há dados de criação suficientes neste recorte."));
@@ -3191,8 +3343,10 @@
     const shotBreakdown = playerShotBreakdown(data.shot_breakdowns || {});
     const highlights = playerEditionHighlights(players);
     const root = node("div", { class: "player-overview-experience" }, [
-      compactAnalysisSummary([["Jogadores", data.summary?.players], ["Gols", data.summary?.goals], ["Finalizações", data.summary?.shots], ["xG total", data.summary?.xg]]),
-      node("div", { class: "overview-filter-toolbar" }, [qualifiedToggle, controls]),
+      compactAnalysisSummary([["Jogadores", data.summary?.players], ["Gols (sem contra)", data.summary?.goals], ["Finalizações", data.summary?.shots], ["xG total", data.summary?.xg]]),
+      // Six filters stacked above the first chart pushed "Destaques" below ~1000px on a phone: there they fold into a
+      // "Filtros" disclosure (closed); on larger screens they stay open and look exactly as before.
+      node("div", { class: "overview-filter-toolbar" }, [qualifiedToggle, collapsibleFilters(controls)]),
       highlights ? section("Destaques da edição", "Nomes que definem o recorte", highlights) : null,
       section("Mapa de comparação", count, comparisonHost),
       section("Produção por posição", "Distribuição ofensiva e defensiva entre as funções", positionHost),
@@ -3215,7 +3369,7 @@
       dominant ? { kicker: "Mais dominante", team: dominant, value: `${signedStandingValue(dominant.xg_difference)} saldo de xG`, detail: `${formatValue(dominant.xg_per_game)} xG criado por jogo` } : null,
       attack ? { kicker: "Melhor ataque", team: attack, value: `${formatValue(attack.goals_for)} gols`, detail: `${formatValue(attack.goals_per_game)} por jogo` } : null,
       defense ? { kicker: "Defesa mais sólida", team: defense, value: `${formatValue(defense.xga_per_game)} xG cedido/jogo`, detail: `${formatValue(defense.goals_against)} gols sofridos` } : null,
-      efficient ? { kicker: "Mais eficiente", team: efficient, value: `${signedStandingValue(efficient.goals_minus_xg)} gols - xG`, detail: `${formatValue(efficient.conversion)}% de conversão` } : null,
+      efficient ? { kicker: "Mais eficiente", team: efficient, value: `${signedStandingValue(efficient.goals_minus_xg)} gols − xG`, detail: `${formatValue(efficient.conversion)}% de conversão` } : null,
     ].filter(Boolean);
     const formulas = {
       "Mais dominante": "Fórmula: saldo de xG (xG criado − xG cedido).",
@@ -3242,8 +3396,8 @@
         ["Mais exposta", pick("xga_per_game"), "xga_per_game", "xG cedido/jogo"],
       ],
       efficiency: [
-        ["Mais acima do xG", pick("goals_minus_xg"), "goals_minus_xg", "gols - xG", true],
-        ["Mais abaixo do xG", pick("goals_minus_xg", true), "goals_minus_xg", "gols - xG", true],
+        ["Mais acima do xG", pick("goals_minus_xg"), "goals_minus_xg", "gols − xG", true],
+        ["Mais abaixo do xG", pick("goals_minus_xg", true), "goals_minus_xg", "gols − xG", true],
         ["Mais gols", pick("goals_for"), "goals_for", "gols"],
         ["Maior conversão", pick("conversion"), "conversion", "% conversão"],
       ],
@@ -3270,7 +3424,10 @@
     const modes = [
       { id: "dominance", label: "xG criado × cedido", render: () => teamComparisonScatter(teams, onSelect) },
       { id: "efficiency", label: "Gols × xG", description: "Acima da linha tracejada: converteu mais gols do que as chances indicavam.", render: () => teamSecondaryScatterPlot(teams, "efficiency", onSelect) },
-      { id: "volume", label: "Finalizações feitas × sofridas", render: () => teamSecondaryScatterPlot(teams, "volume", onSelect) },
+      // StatsBomb editions have no shots-against: the tab only exists where both axes have data (an empty tab
+      // that opens "Comparação indisponível" is worse than no tab).
+      ...(teams.some(team => number(team.shots_per_game) !== null && number(team.shots_against_per_game) !== null)
+        ? [{ id: "volume", label: "Finalizações feitas × sofridas", render: () => teamSecondaryScatterPlot(teams, "volume", onSelect) }] : []),
       ...(teams.some(team => number(team.average_possession) !== null && number(team.pass_accuracy) !== null) ? [{ id: "possession", label: "Posse × precisão", render: () => teamSecondaryScatterPlot(teams, "possession", onSelect) }] : []),
     ];
     let active = modes[0];
@@ -3293,16 +3450,20 @@
       { id: "goals_per_game", label: "Gols por jogo", unit: "gols/jogo" },
       { id: "xg_per_game", label: "xG criado por jogo", unit: "xG/jogo" },
       { id: "shots_per_game", label: "Finalizações por jogo", unit: "chutes/jogo" },
-      { id: "shots_on_target", label: "Finalizações no alvo", unit: "no alvo", value: team => number(team.shots_on_target) / Math.max(1, number(team.played)) },
+      { id: "shots_on_target", label: "Finalizações no alvo por jogo", unit: "no alvo/jogo", value: team => number(team.shots_on_target) === null ? null : number(team.shots_on_target) / Math.max(1, number(team.played) || 1) },
       { id: "xga_per_game", label: "Menor xG cedido por jogo", unit: "xG/jogo", ascending: true },
       { id: "shots_against_per_game", label: "Menos finalizações sofridas", unit: "sofridas/jogo", ascending: true },
       { id: "xg_difference", label: "Saldo de xG", unit: "xG", signed: true },
     ];
-    const select = node("select", { "aria-label": "Métrica de produção coletiva" }, definitions.map(definition => node("option", { value: definition.id, text: definition.label })));
+    const metricValue = (definition, team) => definition.value ? definition.value(team) : number(team[definition.id]);
+    // Só oferece a métrica quando ao menos uma seleção tem o dado (StatsBomb não traz finalizações sofridas).
+    const offered = definitions.filter(definition => teams.some(team => { const value = metricValue(definition, team); return value !== null && Number.isFinite(value); }));
+    if (!offered.length) return node("div");
+    const select = node("select", { "aria-label": "Métrica de produção coletiva" }, offered.map(definition => node("option", { value: definition.id, text: definition.label })));
     const host = node("div", { class: "team-production-bars" }), note = node("span");
     const draw = () => {
-      const definition = definitions.find(item => item.id === select.value) || definitions[0];
-      const rows = teams.map(team => ({ team, value: definition.value ? definition.value(team) : number(team[definition.id]) })).filter(row => row.value !== null && Number.isFinite(row.value)).sort((left, right) => {
+      const definition = offered.find(item => item.id === select.value) || offered[0];
+      const rows = teams.map(team => ({ team, value: metricValue(definition, team) })).filter(row => row.value !== null && Number.isFinite(row.value)).sort((left, right) => {
         const diff = definition.ascending ? left.value - right.value : right.value - left.value;
         return diff !== 0 ? diff : rankingTieBreakName(left.team).localeCompare(rankingTieBreakName(right.team), "pt-BR");
       }).slice(0, 8);
@@ -3375,7 +3536,7 @@
     ]);
     function filtered() { return teams.filter(team => (filters.group === "all" || team.group_name === filters.group) && (filters.status === "all" || (team.classification_status || team.status) === filters.status) && (filters.stage === "all" || (team.stages || []).includes(filters.stage)) && number(team.played) >= filters.minGames); }
     function draw() {
-      const rows = filtered(); count.textContent = `${rows.length} seleções`;
+      const rows = filtered(); count.textContent = `${formatValue(rows.length)} seleções`;
       comparisonHost.replaceChildren(teamComparisonMap(rows, team => goToProfile("team", team.team_id)));
       productionHost.replaceChildren(teamProductionOverview(rows));
       rankingHost.replaceChildren(teamRankingExplorer(rows) || emptyState("Sem rankings neste recorte", "Ajuste os filtros para encontrar seleções elegíveis."));
@@ -3397,15 +3558,93 @@
 
   const TEAM_XG_HINTS = { x: { low: "cria menos", high: "cria mais" }, y: { low: "cede menos", high: "cede mais", better: "low" } };
 
+  // ---- Geometria compartilhada das dispersões. No desktop o gráfico desenha num viewBox de 720 unidades; no celular o
+  // viewBox acompanha a largura real (1 unidade ≈ 1 px), então ticks e títulos são texto de 10–11 px de verdade e
+  // não 4–7 px de um desenho encolhido (re-auditoria de dataviz 2026-12-05, A1/A2).
+  function scatterGeometry(height = 420) {
+    const compact = window.matchMedia("(max-width: 640px)").matches;
+    if (!compact) return { compact, width: 720, height, left: 66, right: 26, top: 22, bottom: 52, markerScale: 1 };
+    const width = Math.max(300, Math.min(580, window.innerWidth - 60));
+    return { compact, width, height: Math.round(width * 1.12), left: 52, right: 14, top: 14, bottom: 46, markerScale: 0.7 };
+  }
+
+  // Passos 1 · 2 · 2,5 · 5: os ticks são números redondos ("0 · 2 · 4 · 6 · 8"), nunca "1,04 · 2,09 · 3,13".
+  function niceStep(raw) {
+    if (!(raw > 0) || !Number.isFinite(raw)) return 1;
+    const base = 10 ** Math.floor(Math.log10(raw)), fraction = raw / base;
+    return (fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 2.5 ? 2.5 : fraction <= 5 ? 5 : 10) * base;
+  }
+
+  // Domínio "redondo" com 4 a 6 intervalos: escolhe o que deixa o menor espaço vazio (dados até 4,2 ficam em 0–5, não
+  // em 0–8). `zeroBase: false` aperta o eixo aos dados (posse × precisão não precisa partir de zero).
+  function niceDomain(low, high, { zeroBase = true } = {}) {
+    const min = zeroBase ? 0 : low;
+    const max = high - min < 1e-6 ? min + 1 : high; // um único valor: abre um domínio mínimo em vez de ticks idênticos
+    const candidates = [4, 5, 6].map(intervals => {
+      let step = niceStep((max - min) / intervals);
+      let start = zeroBase ? 0 : Math.floor(min / step) * step;
+      while (start + step * intervals < max - 1e-9) {
+        step = niceStep(step * 1.2);
+        start = zeroBase ? 0 : Math.floor(min / step) * step;
+      }
+      return { intervals, step, start, end: start + step * intervals };
+    });
+    const best = candidates.reduce((winner, candidate) => (candidate.end - candidate.start < winner.end - winner.start - 1e-9 ? candidate : winner));
+    const ticks = Array.from({ length: best.intervals + 1 }, (_, index) => Number((best.start + best.step * index).toFixed(6)));
+    return { min: best.start, max: ticks[best.intervals], step: best.step, ticks };
+  }
+
+  // Grade + valores dos ticks. Devolve as funções que levam um valor de dados à posição no desenho.
+  function scatterFrame(svg, geometry, xDomain, yDomain) {
+    const { width, height, left, right, top, bottom } = geometry;
+    const xAt = value => left + (value - xDomain.min) / (xDomain.max - xDomain.min) * (width - left - right);
+    const yAt = value => height - bottom - (value - yDomain.min) / (yDomain.max - yDomain.min) * (height - top - bottom);
+    xDomain.ticks.forEach(value => svg.append(
+      svgNode("line", { x1: xAt(value), y1: top, x2: xAt(value), y2: height - bottom, class: "chart-gridline" }),
+      svgNode("text", { x: xAt(value), y: height - bottom + 17, class: "chart-axis", "text-anchor": "middle" }, formatValue(value)),
+    ));
+    yDomain.ticks.forEach(value => svg.append(
+      svgNode("line", { x1: left, y1: yAt(value), x2: width - right, y2: yAt(value), class: "chart-gridline" }),
+      svgNode("text", { x: left - 8, y: yAt(value) + 4, class: "chart-axis", "text-anchor": "end" }, formatValue(value)),
+    ));
+    return { xAt, yAt };
+  }
+
+  function scatterAxisTitles(svg, { width, height, left, right, top, bottom }, xLabel, yLabel) {
+    const middleY = (top + height - bottom) / 2;
+    svg.append(
+      svgNode("text", { x: (left + width - right) / 2, y: height - 6, class: "chart-axis-title", "text-anchor": "middle" }, xLabel),
+      svgNode("text", { x: 11, y: middleY, class: "chart-axis-title", transform: `rotate(-90 11 ${middleY})`, "text-anchor": "middle" }, yLabel),
+    );
+  }
+
+  // O que "menos" e "mais" significam em cada eixo vira uma legenda em HTML sob o gráfico (texto real, legível no celular e
+  // sem colidir com ticks). `better` marca a ponta boa da métrica: em "xG cedido" ou "finalizações sofridas" é a de baixo.
+  function scatterAxisLegend({ x, y }) {
+    const end = (axis, which, lowArrow, highArrow) => node("span", {
+      class: (axis.better || "high") === which ? "is-better" : null,
+      text: which === "low" ? `${lowArrow} ${axis.low}` : `${axis.high} ${highArrow}`,
+    });
+    return node("p", { class: "scatter-axis-legend" }, [
+      node("span", {}, [node("b", { text: "Horizontal" }), end(x, "low", "←", "→"), end(x, "high", "←", "→")]),
+      node("span", {}, [node("b", { text: "Vertical" }), end(y, "low", "↓", "↑"), end(y, "high", "↓", "↑")]),
+    ]);
+  }
+
+  function scatterAxisSummary(label, { x, y }) {
+    return `${label}. Eixo horizontal: de ${x.low} a ${x.high}. Eixo vertical: de ${y.low} a ${y.high}.`;
+  }
+
+  const GOALS_XG_HINTS = { x: { low: "menos chances de gol", high: "mais chances de gol" }, y: { low: "menos gols", high: "mais gols" } };
+
   function teamComparisonScatter(teams, onSelect) {
     const clean = teams.filter(team => number(team.xg) !== null && number(team.xga) !== null);
     if (!clean.length) return emptyState("Comparação indisponível", "Não há xG criado e cedido suficientes.");
-    const width = 720, height = 410, pad = 48, maxX = Math.max(...clean.map(team => number(team.xg)), 1), maxY = Math.max(...clean.map(team => number(team.xga)), 1);
-    const svg = svgNode("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": scatterAxisSummary("xG criado por xG cedido das seleções", TEAM_XG_HINTS) });
-    for (let tick = 0; tick <= 4; tick += 1) {
-      const x = pad + (width - pad * 2) * tick / 4, y = height - pad - (height - pad * 2) * tick / 4;
-      svg.append(svgNode("line", { x1: x, y1: pad, x2: x, y2: height - pad, class: "chart-gridline" }), svgNode("line", { x1: pad, y1: y, x2: width - pad, y2: y, class: "chart-gridline" }));
-    }
+    const g = scatterGeometry();
+    const xDomain = niceDomain(0, Math.max(...clean.map(team => number(team.xg)), 1));
+    const yDomain = niceDomain(0, Math.max(...clean.map(team => number(team.xga)), 1));
+    const svg = svgNode("svg", { viewBox: `0 0 ${g.width} ${g.height}`, role: "img", class: g.compact ? "scatter-compact" : "", "aria-label": scatterAxisSummary("xG criado por xG cedido das seleções", TEAM_XG_HINTS) });
+    const { xAt, yAt } = scatterFrame(svg, g, xDomain, yDomain);
     const highlighted = new Set([
       [...clean].sort((left, right) => number(right.xg_difference) - number(left.xg_difference))[0]?.team_id,
       [...clean].sort((left, right) => number(right.xg) - number(left.xg))[0]?.team_id,
@@ -3415,108 +3654,60 @@
     // sem exigir interpretação técnica dos eixos.
     const medianX = [...clean].map(team => number(team.xg)).sort((a, b) => a - b)[Math.floor(clean.length / 2)];
     const medianY = [...clean].map(team => number(team.xga)).sort((a, b) => a - b)[Math.floor(clean.length / 2)];
-    const xMid = pad + medianX / maxX * (width - pad * 2);
-    const yMid = height - pad - medianY / maxY * (height - pad * 2);
+    const plotRight = g.width - g.right, plotBottom = g.height - g.bottom;
     svg.append(
-      svgNode("line", { x1: xMid, y1: pad, x2: xMid, y2: height - pad, class: "scatter-quadrant-line" }),
-      svgNode("line", { x1: pad, y1: yMid, x2: width - pad, y2: yMid, class: "scatter-quadrant-line" }),
-      svgNode("text", { x: width - pad - 6, y: height - pad - 8, class: "scatter-quadrant-label", "text-anchor": "end" }, "Dominantes"),
-      svgNode("text", { x: width - pad - 6, y: pad + 14, class: "scatter-quadrant-label", "text-anchor": "end" }, "Criam muito, mas cedem muito"),
-      svgNode("text", { x: pad + 6, y: height - pad - 8, class: "scatter-quadrant-label" }, "Sólidas, mas pouco produtivas"),
-      svgNode("text", { x: pad + 6, y: pad + 14, class: "scatter-quadrant-label" }, "Em dificuldade"),
+      svgNode("line", { x1: xAt(medianX), y1: g.top, x2: xAt(medianX), y2: plotBottom, class: "scatter-quadrant-line" }),
+      svgNode("line", { x1: g.left, y1: yAt(medianY), x2: plotRight, y2: yAt(medianY), class: "scatter-quadrant-line" }),
+    );
+    // Rótulos de quadrante não cabem em 340 px: no celular a mediana tracejada e a legenda dos eixos bastam.
+    if (!g.compact) svg.append(
+      svgNode("text", { x: plotRight - 6, y: plotBottom - 8, class: "scatter-quadrant-label", "text-anchor": "end" }, "Dominantes"),
+      svgNode("text", { x: plotRight - 6, y: g.top + 14, class: "scatter-quadrant-label", "text-anchor": "end" }, "Criam muito, mas cedem muito"),
+      svgNode("text", { x: g.left + 6, y: plotBottom - 8, class: "scatter-quadrant-label" }, "Sólidas, mas pouco produtivas"),
+      svgNode("text", { x: g.left + 6, y: g.top + 14, class: "scatter-quadrant-label" }, "Em dificuldade"),
     );
     clean.forEach(team => {
-      const cx = pad + number(team.xg) / maxX * (width - pad * 2), cy = height - pad - number(team.xga) / maxY * (height - pad * 2);
+      const cx = xAt(number(team.xg)), cy = yAt(number(team.xga));
       const tooltip = `${teamName(team)} · ${formatValue(team.played)} jogos · ${formatValue(team.goals_for)} gols marcados · ${formatValue(team.goals_against)} sofridos · ${formatValue(team.xg)} xG criado · ${formatValue(team.xga)} xG cedido · saldo ${signedStandingValue(team.xg_difference)} · ${formatValue(team.shots_per_game)} finalizações por jogo`;
-      svg.append(scatterEntityMarker(team, { cx, cy, kind: "team", tooltip, onSelect }));
+      svg.append(scatterEntityMarker(team, { cx, cy, kind: "team", tooltip, onSelect, scale: g.markerScale }));
       if (highlighted.has(team.team_id)) svg.append(svgNode("text", { x: cx + 10, y: cy - 9, class: "team-scatter-label" }, teamName(team)));
     });
-    svg.append(svgNode("text", { x: width / 2, y: height - 4, class: "chart-axis-title", "text-anchor": "middle" }, "xG criado"), svgNode("text", { x: 14, y: height / 2, class: "chart-axis-title", transform: `rotate(-90 14 ${height / 2})`, "text-anchor": "middle" }, "xG cedido"));
-    scatterAxisHints(svg, { width, height, pad, ...TEAM_XG_HINTS });
-    return node("div", { class: "svg-chart" }, svg);
+    scatterAxisTitles(svg, g, "xG criado", "xG cedido");
+    return node("div", { class: "svg-chart" }, [svg, scatterAxisLegend(TEAM_XG_HINTS)]);
   }
-
-  // Pontas dos eixos de uma dispersão: dizem o que "menos" e "mais" significam NA MÉTRICA daquele eixo.
-  // `better` marca a ponta boa (padrão: a de cima/direita); em "xG cedido" ou "finalizações sofridas" a
-  // ponta boa é a de baixo/esquerda, então a direção não é sempre "mais é melhor" — a ponta boa ganha destaque.
-  function scatterAxisHints(svg, { width, height, pad, x, y }) {
-    const text = (axis, end) => (end === "low" ? `← ${axis.low}` : `${axis.high} →`);
-    const klass = (axis, end) => `chart-axis-hint${(axis.better || "high") === end ? " is-better" : ""}`;
-    svg.append(
-      svgNode("text", { x: pad, y: height - 2, class: klass(x, "low"), "text-anchor": "start" }, text(x, "low")),
-      svgNode("text", { x: width - pad, y: height - 2, class: klass(x, "high"), "text-anchor": "end" }, text(x, "high")),
-      svgNode("text", { x: 13, y: height - pad, class: klass(y, "low"), transform: `rotate(-90 13 ${height - pad})`, "text-anchor": "start" }, text(y, "low")),
-      svgNode("text", { x: 13, y: pad, class: klass(y, "high"), transform: `rotate(-90 13 ${pad})`, "text-anchor": "end" }, text(y, "high")),
-    );
-  }
-
-  function scatterAxisSummary(label, { x, y }) {
-    return `${label}. Eixo horizontal: de ${x.low} a ${x.high}. Eixo vertical: de ${y.low} a ${y.high}.`;
-  }
-
-  const GOALS_XG_HINTS = { x: { low: "menos chances de gol", high: "mais chances de gol" }, y: { low: "menos gols", high: "mais gols" } };
 
   function playerScatterPlot(rows, { selectedId = null, onSelect = null } = {}) {
-    const clean = rows.map(item => ({ item, x: number(item.xg), y: number(item.goals) })).filter(point => point.x !== null && point.y !== null);
-    if (!clean.length) return emptyState("Scatter indisponível", "Ajuste os filtros para encontrar jogadores com gols e xG.");
-    const width = 760, height = 430, pad = 48;
-    const maxX = Math.max(...clean.map(point => point.x), 1);
-    const maxY = Math.max(...clean.map(point => point.y), 1);
-    const xAt = value => pad + value / maxX * (width - pad * 2);
-    const yAt = value => height - pad - value / maxY * (height - pad * 2);
-    const svg = svgNode("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": scatterAxisSummary("Dispersão de gols por xG dos jogadores", GOALS_XG_HINTS) });
-    for (let tick = 0; tick <= 4; tick += 1) {
-      const x = pad + (width - pad * 2) * tick / 4;
-      const y = height - pad - (height - pad * 2) * tick / 4;
-      svg.append(svgNode("line", { x1: x, y1: pad, x2: x, y2: height - pad, class: "chart-gridline" }));
-      svg.append(svgNode("line", { x1: pad, y1: y, x2: width - pad, y2: y, class: "chart-gridline" }));
-      svg.append(svgNode("text", { x, y: height - 17, class: "chart-axis", "text-anchor": "middle" }, formatValue(maxX * tick / 4)));
-      svg.append(svgNode("text", { x: 34, y: y + 4, class: "chart-axis", "text-anchor": "end" }, formatValue(maxY * tick / 4)));
-    }
-    const referenceMax = Math.min(maxX, maxY);
-    svg.append(svgNode("line", { x1: xAt(0), y1: yAt(0), x2: xAt(referenceMax), y2: yAt(referenceMax), class: "scatter-reference-line" }));
-    const dense = clean.length > 60;
-    const standouts = new Set([...clean].sort((a, b) => (b.x + b.y) - (a.x + a.y)).slice(0, 6).map(point => point.item.player_id));
-    clean.forEach(point => {
-      const selected = point.item.player_id === selectedId;
-      const tooltip = `${personName(point.item)} · ${teamName(point.item)} · ${resolvedPlayerPosition(point.item)} · ${formatValue(point.y)} gols · ${formatValue(point.x)} xG · ${formatValue(point.item.minutes_played)} min · ${formatValue(point.item.shots)} finalizações`;
-      svg.append(scatterEntityMarker(point.item, {
-        cx: xAt(point.x), cy: yAt(point.y), kind: "player", selected, tooltip, onSelect, dense,
-        plain: !standouts.has(point.item.player_id),
-      }));
+    // "Gols × xG": os dois eixos partem de zero e dividem a mesma escala, então a diagonal tracejada é gols = xG.
+    return analysisScatterPlot(rows, {
+      entity: "player", selectedId, onSelect, reference: true, className: "player-scatter-chart",
+      xValue: player => player.xg, yValue: player => player.goals,
+      xLabel: "xG", yLabel: "Gols",
+      ariaLabel: "Dispersão de gols por xG dos jogadores",
+      hints: GOALS_XG_HINTS,
+      tooltip: player => `${personName(player)} · ${teamName(player)} · ${resolvedPlayerPosition(player)} · ${formatValue(player.goals)} gols · ${formatValue(player.xg)} xG · ${formatValue(player.minutes_played)} min · ${formatValue(player.shots)} finalizações`,
     });
-    svg.append(svgNode("text", { x: width / 2, y: height - 2, class: "chart-axis-title", "text-anchor": "middle" }, "xG"));
-    svg.append(svgNode("text", { x: 13, y: height / 2, class: "chart-axis-title", transform: `rotate(-90 13 ${height / 2})`, "text-anchor": "middle" }, "Gols"));
-    scatterAxisHints(svg, { width, height, pad, ...GOALS_XG_HINTS });
-    return node("div", { class: "svg-chart player-scatter-chart" }, svg);
   }
 
   function analysisScatterPlot(rows, config) {
     const clean = rows.map(item => ({ item, x: number(config.xValue(item)), y: number(config.yValue(item)) })).filter(point => point.x !== null && point.y !== null);
     if (!clean.length) return emptyState("Comparação indisponível", "Não há dados suficientes para este gráfico.");
-    const width = 720, height = 410, pad = 48;
-    const maxX = Math.max(...clean.map(point => point.x), 1), maxY = Math.max(...clean.map(point => point.y), 1);
-    const xAt = value => pad + value / maxX * (width - pad * 2);
-    const yAt = value => height - pad - value / maxY * (height - pad * 2);
-    const svg = svgNode("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": config.hints ? scatterAxisSummary(config.ariaLabel, config.hints) : config.ariaLabel });
-    for (let tick = 0; tick <= 4; tick += 1) {
-      const x = pad + (width - pad * 2) * tick / 4, y = height - pad - (height - pad * 2) * tick / 4;
-      svg.append(
-        svgNode("line", { x1: x, y1: pad, x2: x, y2: height - pad, class: "chart-gridline" }),
-        svgNode("line", { x1: pad, y1: y, x2: width - pad, y2: y, class: "chart-gridline" }),
-        svgNode("text", { x, y: height - 17, class: "chart-axis", "text-anchor": "middle" }, formatValue(maxX * tick / 4)),
-        svgNode("text", { x: 34, y: y + 4, class: "chart-axis", "text-anchor": "end" }, formatValue(maxY * tick / 4)),
-      );
-    }
+    const g = scatterGeometry(config.entity === "player" ? 440 : 420);
+    const zeroBase = !config.tight;
+    const xs = clean.map(point => point.x), ys = clean.map(point => point.y);
+    let xDomain = niceDomain(Math.min(...xs), Math.max(...xs, zeroBase ? 0.1 : -Infinity), { zeroBase });
+    let yDomain = niceDomain(Math.min(...ys), Math.max(...ys, zeroBase ? 0.1 : -Infinity), { zeroBase });
+    if (config.reference) xDomain = yDomain = niceDomain(0, Math.max(xDomain.max, yDomain.max));
+    const svg = svgNode("svg", { viewBox: `0 0 ${g.width} ${g.height}`, role: "img", class: g.compact ? "scatter-compact" : "", "aria-label": config.hints ? scatterAxisSummary(config.ariaLabel, config.hints) : config.ariaLabel });
+    const { xAt, yAt } = scatterFrame(svg, g, xDomain, yDomain);
+    const plotRight = g.width - g.right, plotBottom = g.height - g.bottom;
     if (config.reference) {
-      const referenceMax = Math.min(maxX, maxY);
-      svg.append(svgNode("line", { x1: xAt(0), y1: yAt(0), x2: xAt(referenceMax), y2: yAt(referenceMax), class: "scatter-reference-line" }));
+      svg.append(svgNode("line", { x1: xAt(0), y1: yAt(0), x2: xAt(xDomain.max), y2: yAt(xDomain.max), class: "scatter-reference-line" }));
     } else if (config.quadrants) {
       const medianX = [...clean].sort((a, b) => a.x - b.x)[Math.floor(clean.length / 2)].x;
       const medianY = [...clean].sort((a, b) => a.y - b.y)[Math.floor(clean.length / 2)].y;
       svg.append(
-        svgNode("line", { x1: xAt(medianX), y1: pad, x2: xAt(medianX), y2: height - pad, class: "scatter-quadrant-line" }),
-        svgNode("line", { x1: pad, y1: yAt(medianY), x2: width - pad, y2: yAt(medianY), class: "scatter-quadrant-line" }),
+        svgNode("line", { x1: xAt(medianX), y1: g.top, x2: xAt(medianX), y2: plotBottom, class: "scatter-quadrant-line" }),
+        svgNode("line", { x1: g.left, y1: yAt(medianY), x2: plotRight, y2: yAt(medianY), class: "scatter-quadrant-line" }),
       );
     }
     const dense = clean.length > 60;
@@ -3526,17 +3717,14 @@
       : null;
     clean.forEach(point => {
       const tooltip = config.tooltip(point.item, point.x, point.y);
+      const selected = config.selectedId != null && point.item.player_id === config.selectedId;
       svg.append(scatterEntityMarker(point.item, {
-        cx: xAt(point.x), cy: yAt(point.y), kind: config.entity, tooltip, onSelect: config.onSelect, dense,
-        plain: standouts ? !standouts.has(point.item.player_id) : false,
+        cx: xAt(point.x), cy: yAt(point.y), kind: config.entity, tooltip, onSelect: config.onSelect, dense, selected,
+        plain: standouts ? !standouts.has(point.item.player_id) : false, scale: g.markerScale,
       }));
     });
-    svg.append(
-      svgNode("text", { x: width / 2, y: height - 2, class: "chart-axis-title", "text-anchor": "middle" }, config.xLabel),
-      svgNode("text", { x: 13, y: height / 2, class: "chart-axis-title", transform: `rotate(-90 13 ${height / 2})`, "text-anchor": "middle" }, config.yLabel),
-    );
-    if (config.hints) scatterAxisHints(svg, { width, height, pad, ...config.hints });
-    return node("div", { class: "svg-chart analytical-scatter-chart" }, svg);
+    scatterAxisTitles(svg, g, config.xLabel, config.yLabel);
+    return node("div", { class: `svg-chart analytical-scatter-chart${config.className ? ` ${config.className}` : ""}` }, [svg, config.hints ? scatterAxisLegend(config.hints) : null]);
   }
 
   function playerDuelsDisputed(player) {
@@ -3590,7 +3778,7 @@
   function teamSecondaryScatterPlot(rows, mode, onSelect) {
     const efficiency = mode === "efficiency", possession = mode === "possession";
     return analysisScatterPlot(rows, {
-      entity: "team", onSelect, reference: efficiency, quadrants: !efficiency,
+      entity: "team", onSelect, reference: efficiency, quadrants: !efficiency, tight: possession,
       xValue: team => efficiency ? team.xg : possession ? team.average_possession : team.shots_per_game,
       yValue: team => efficiency ? team.goals_for : possession ? team.pass_accuracy : team.shots_against_per_game,
       xLabel: efficiency ? "xG" : possession ? "Posse média (%)" : "Finalizações por jogo",
@@ -3721,7 +3909,7 @@
           ]))),
           node("div", { class: "heat-legend", "aria-hidden": "true" }, [node("span", { text: "menos" }), node("i"), node("span", { text: "mais" })]),
           list.some(zone => zone.sideless) ? node("p", { class: "position-heat-note", text: "* O lado desses jogadores não foi informado pela fonte: o valor é o mesmo nos dois lados do campo." }) : null,
-          unplaced ? node("p", { class: "position-heat-note", text: `${unplaced} ${unplaced === 1 ? "jogador sem" : "jogadores sem"} posição definida não aparecem no campo.` }) : null,
+          unplaced ? node("p", { class: "position-heat-note", text: unplaced === 1 ? "1 jogador sem posição definida não aparece no campo." : `${unplaced} jogadores sem posição definida não aparecem no campo.` }) : null,
         ]),
       );
     };
@@ -3865,9 +4053,9 @@
   function profileStandingLabel(percentile, favorable = null, universe = "da posição") {
     const value = number(percentile);
     if (value === null) return null;
-    if (value >= 99) return `Top 1% ${universe}`;
-    if (value >= 95) return `Top 5% ${universe}`;
-    if (value >= 90) return `Top 10% ${universe}`;
+    if (value >= 99) return `Entre o 1% melhor ${universe}`;
+    if (value >= 95) return `Entre os 5% melhores ${universe}`;
+    if (value >= 90) return `Entre os 10% melhores ${universe}`;
     if (value >= 75) return "Acima da média";
     if (value >= 45) return "Próximo da média";
     return favorable === false ? "Abaixo da média" : "Faixa inferior";
@@ -3933,23 +4121,39 @@
   function teamMatchProductionChart(matches, benchmarks) {
     const rows = [...matches].filter(match => metricAvailable(match.xg_for) && metricAvailable(match.xg_against)).sort((left, right) => String(left.match_date || "9999").localeCompare(String(right.match_date || "9999")));
     if (!rows.length) return emptyState("Produção jogo a jogo indisponível", "Não há xG por partida suficiente para esta visualização.");
-    const width = 760, height = 330, pad = 46, top = 34, bottom = 72, groupWidth = (width - pad * 2) / rows.length;
+    // Geometria compartilhada com as dispersões (viewBox ≈ largura real no celular). Rótulos de 3 linhas no desktop
+    // (adversário · data · fase, cada uma cortada na largura do grupo); no celular, só o adversário, inclinado.
+    const g = scatterGeometry(330);
+    g.top = 28; g.bottom = g.compact ? 76 : 70;
+    if (g.compact) g.height = 300;
     const benchmark = number(benchmarks?.metrics?.xg_per_game?.average_value) || 0;
-    const max = Math.max(benchmark, ...rows.flatMap(row => [number(row.xg_for) || 0, number(row.xg_against) || 0]), 1);
-    const yAt = value => height - bottom - value / max * (height - top - bottom);
-    const svg = svgNode("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "xG criado e cedido por partida" });
-    if (benchmark) svg.append(svgNode("line", { x1: pad, y1: yAt(benchmark), x2: width - pad, y2: yAt(benchmark), class: "profile-benchmark-line" }));
+    const yDomain = niceDomain(0, Math.max(benchmark, ...rows.flatMap(row => [number(row.xg_for) || 0, number(row.xg_against) || 0]), 0.5));
+    const plotWidth = g.width - g.left - g.right, plotBottom = g.height - g.bottom, groupWidth = plotWidth / rows.length;
+    const yAt = value => plotBottom - (value - yDomain.min) / (yDomain.max - yDomain.min) * (g.height - g.top - g.bottom);
+    const fit = (text, width) => { const limit = Math.max(4, Math.floor(width / 5.6)); return text.length > limit ? `${text.slice(0, limit - 1)}…` : text; };
+    const svg = svgNode("svg", { viewBox: `0 0 ${g.width} ${g.height}`, role: "img", class: g.compact ? "scatter-compact" : "", "aria-label": "xG criado e cedido por partida" });
+    yDomain.ticks.forEach(value => svg.append(
+      svgNode("line", { x1: g.left, y1: yAt(value), x2: g.width - g.right, y2: yAt(value), class: "chart-gridline" }),
+      svgNode("text", { x: g.left - 8, y: yAt(value) + 4, class: "chart-axis", "text-anchor": "end" }, formatValue(value)),
+    ));
+    svg.append(svgNode("text", { x: 11, y: (g.top + plotBottom) / 2, class: "chart-axis-title", transform: `rotate(-90 11 ${(g.top + plotBottom) / 2})`, "text-anchor": "middle" }, "xG"));
+    if (benchmark) svg.append(svgNode("line", { x1: g.left, y1: yAt(benchmark), x2: g.width - g.right, y2: yAt(benchmark), class: "profile-benchmark-line" }));
     rows.forEach((row, index) => {
-      const center = pad + groupWidth * index + groupWidth / 2, barWidth = Math.min(28, groupWidth / 3);
+      const center = g.left + groupWidth * index + groupWidth / 2, barWidth = Math.min(28, groupWidth / 3);
       [[row.xg_for, -barWidth, "is-for"], [row.xg_against, 2, "is-against"]].forEach(([value, offset, className]) => {
-        const y = yAt(number(value) || 0), bar = svgNode("rect", { x: center + offset, y, width: barWidth - 2, height: height - bottom - y, class: `team-production-bar ${className}`, tabindex: "0" });
+        const y = yAt(number(value) || 0), bar = svgNode("rect", { x: center + offset, y, width: barWidth - 2, height: plotBottom - y, class: `team-production-bar ${className}`, tabindex: "0" });
         svg.append(attachChartTooltip(bar, `${displayTeamName(row.opponent)} · ${formatMatchDate(row.match_date).split(",")[0]} · ${homeStageLabel(row)} · placar ${formatValue(row.goals_for)}–${formatValue(row.goals_against)} · ${formatValue(row.xg_for)} xG criado · ${formatValue(row.xg_against)} xG cedido · ${formatValue(row.shots_for)} finalizações · ${formatValue(row.shots_against)} sofridas`));
       });
       const opponent = displayTeamName(row.opponent);
-      svg.append(
-        svgNode("text", { x: center, y: height - 39, class: "chart-axis team-match-axis-opponent", "text-anchor": "middle" }, `vs ${opponent.length > 13 ? `${opponent.slice(0, 12)}…` : opponent}`),
-        svgNode("text", { x: center, y: height - 20, class: "chart-axis team-match-axis-context", "text-anchor": "middle" }, `${formatMatchDate(row.match_date).split(",")[0]} · ${homeStageLabel(row)}`),
-      );
+      if (g.compact) {
+        svg.append(svgNode("text", { x: center + 3, y: plotBottom + 12, class: "chart-axis team-match-axis-opponent", transform: `rotate(-40 ${center + 3} ${plotBottom + 12})`, "text-anchor": "end" }, `vs ${fit(opponent, 70)}`));
+      } else {
+        svg.append(
+          svgNode("text", { x: center, y: plotBottom + 17, class: "chart-axis team-match-axis-opponent", "text-anchor": "middle" }, fit(`vs ${opponent}`, groupWidth)),
+          svgNode("text", { x: center, y: plotBottom + 33, class: "chart-axis team-match-axis-context", "text-anchor": "middle" }, formatMatchDate(row.match_date).split(",")[0].replace(/ de \d{4}$/, "").replace(/ \d{4}$/, "")),
+          svgNode("text", { x: center, y: plotBottom + 49, class: "chart-axis team-match-axis-context", "text-anchor": "middle" }, fit(homeStageLabel(row), groupWidth)),
+        );
+      }
     });
     return node("div", { class: "team-production-chart" }, [node("div", { class: "svg-chart" }, svg), node("div", { class: "profile-chart-legend" }, [node("span", { class: "is-for", text: "xG criado" }), node("span", { class: "is-against", text: "xG cedido" }), benchmark ? node("span", { class: "is-benchmark", text: "Média da Copa" }) : null])]);
   }
@@ -4018,7 +4222,7 @@
     if (isGoalkeeper) {
       const saves = pct("saves_per_90");
       if (saves !== null && saves >= 70) add(saves, {
-        tag: "Times pressionados",
+        tag: "Equipes pressionadas",
         title: "Rende quando é exigido",
         text: `${name} acumula defesas em alto volume. Combina com equipes que protegem a área e aceitam períodos de pressão.`,
         evidence: ev([["saves_per_90", "defesas por 90"], ["saves", "defesas"]]),
@@ -4053,7 +4257,7 @@
       });
       const creation = Math.max(pct("xa_per_90") ?? -1, pct("key_passes_per_90") ?? -1);
       if (creation >= 70) add(creation, {
-        tag: "Times de posse",
+        tag: "Equipes de posse",
         title: "Abastece quem finaliza",
         text: `${name} cria em ritmo alto. Precisa de movimentação ao redor para transformar passe em chance.`,
         evidence: ev([["xa_per_90", "xA por 90"], ["key_passes_per_90", "passes para finalização por 90"], ["assists", "assistências"]]),
@@ -4245,13 +4449,18 @@
   }
 
   function playerRadarFeature(player, radar, benchmarkRadar, benchmarkLabel, leaderRadar = []) {
-    if (radar.length < 4 || benchmarkRadar.length < 4) return null;
-    const title = `${personName(player)} vs ${benchmarkLabel.toLocaleLowerCase("pt-BR")}`;
+    if (radar.length < 4) return null;
+    // The StatsBomb editions ship the player's radar but no per-position benchmark: draw it alone (and say so)
+    // instead of hiding the whole radar.
+    const hasBenchmark = benchmarkRadar.length >= 4;
+    const title = hasBenchmark ? `${personName(player)} vs ${benchmarkLabel.toLocaleLowerCase("pt-BR")}` : `Radar de ${personName(player)}`;
     const leaderLabel = "Líder da posição";
     return node("section", { class: "profile-radar-feature" }, [
-      node("header", {}, [node("h3", { text: "Radar comparativo" }), node("p", { text: title })]),
-      radarChart(radar, title, benchmarkRadar, benchmarkLabel, true, leaderRadar, leaderLabel),
-      node("p", { class: "profile-radar-note", text: `Escala 0–100. A linha cinza representa ${benchmarkLabel.toLocaleLowerCase("pt-BR")} da Copa${leaderRadar.length ? `; a linha pontilhada mostra o melhor valor observado na posição em cada eixo` : ""}.` }),
+      node("header", {}, [node("h3", { text: hasBenchmark ? "Radar comparativo" : "Radar de desempenho" }), node("p", { text: title })]),
+      radarChart(radar, title, hasBenchmark ? benchmarkRadar : [], benchmarkLabel, true, hasBenchmark ? leaderRadar : [], leaderLabel),
+      node("p", { class: "profile-radar-note", text: hasBenchmark
+        ? `Escala 0–100. A linha cinza representa ${benchmarkLabel.toLocaleLowerCase("pt-BR")} da Copa${leaderRadar.length ? `; a linha pontilhada mostra o melhor valor observado na posição em cada eixo` : ""}.`
+        : "Escala 0–100, calculada com as estatísticas desta edição. A fonte desta Copa não traz médias por posição para comparar." }),
     ]);
   }
 
@@ -4283,7 +4492,7 @@
     const benchmarkRadar = (data.benchmark_radar || []).filter(axis => availableRadar.some(selected => selected.axis === axis.axis));
     const leaderRadar = (data.leader_radar || []).filter(axis => availableRadar.some(selected => selected.axis === axis.axis));
     const metric = (key, labelText, unit = "", compactBenchmark = false) => metricWithComparison(labelText, player[key], { unit, benchmark: benchmarks.metrics?.[key], benchmarkLabel, compactBenchmark, entityGames: number(player.games) });
-    const metricGroupRows = (title, rows) => rows.length ? node("section", { class: "profile-metric-group" }, [node("header", {}, [node("h4", { text: title }), node("small", { text: `Comparativo: ${benchmarkLabel}` })]), node("dl", { class: "profile-comparison-grid" }, rows)]) : null;
+    const metricGroupRows = (title, rows) => rows.length ? node("section", { class: "profile-metric-group" }, [node("header", {}, [node("h4", { text: title }), Object.keys(benchmarks.metrics || {}).length ? node("small", { text: `Comparativo: ${benchmarkLabel}` }) : null]), node("dl", { class: "profile-comparison-grid" }, rows)]) : null;
     const metricGroup = (title, definitions) => metricGroupRows(title, definitions.map(([key, labelText, unit]) => metric(key, labelText, unit, true)).filter(Boolean));
     const duelsGroup = () => {
       const rows = [metric("duels_won", "Duelos vencidos", "", true), metric("aerial_won", "Duelos aéreos vencidos", "", true)].filter(Boolean);
@@ -4380,15 +4589,17 @@
     };
     const participated = log => log.participated !== false && number(log.minutes_played) > 0;
     const context = log => `${shortDate(log.match_date)} · ${homeStageLabel(log)}`;
+    // StatsBomb has no shots-on-target field: a column of dashes says nothing, so it only exists when some row has data.
+    const hasOnTarget = ordered.some(log => metricAvailable(log.shots_on_target));
     const table = node("div", { class: "table-wrap player-match-log" }, [node("table", {}, [
-      node("thead", {}, node("tr", {}, ["Partida", "Data / fase", "Min.", "Gols", "xG", "Finalizações", "No alvo"].map(labelText => node("th", { text: labelText })))),
+      node("thead", {}, node("tr", {}, ["Partida", "Data / fase", "Min.", "Gols", "xG", "Finalizações", hasOnTarget ? "No alvo" : null].filter(Boolean).map(labelText => node("th", { text: labelText })))),
       node("tbody", {}, ordered.map(log => participated(log)
         ? node("tr", {}, [
           node("td", { text: translateTeamsInText(log.match) }), node("td", { text: context(log) }), node("td", { text: formatValue(log.minutes_played) }),
           node("td", { text: formatValue(log.goals) }), node("td", { text: formatValue(log.xg) }), node("td", { text: formatValue(log.shots) }),
-          node("td", { text: formatValue(log.shots_on_target) }),
+          hasOnTarget ? node("td", { text: formatValue(log.shots_on_target) }) : null,
         ])
-        : node("tr", { class: "is-dnp" }, [node("td", { text: translateTeamsInText(log.match) }), node("td", { text: context(log) }), node("td", { colspan: "5", text: "Não participou" })]))),
+        : node("tr", { class: "is-dnp" }, [node("td", { text: translateTeamsInText(log.match) }), node("td", { text: context(log) }), node("td", { colspan: hasOnTarget ? "5" : "4", text: "Não participou" })]))),
     ])]);
     return node("div", { class: "player-match-log-view" }, [table, playerMatchLogCards(ordered)]);
   }
@@ -4400,7 +4611,7 @@
       const dateLabel = Number.isNaN(date.getTime()) ? "Data não informada" : new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "short" }).format(date).replace(".", "");
       return node("article", { class: `player-match-card${didPlay ? "" : " is-dnp"}` }, [
         node("header", {}, [node("strong", { text: translateTeamsInText(log.match) }), node("span", { text: `${dateLabel} · ${homeStageLabel(log)}` })]),
-        didPlay ? node("dl", {}, [["Min.", log.minutes_played], ["Gols", log.goals], ["xG", log.xg], ["Finalizações", log.shots], ["No alvo", log.shots_on_target]].map(([labelText, value]) => node("div", {}, [node("dt", { text: labelText }), node("dd", { text: formatValue(value) })]))) : node("p", { text: "Não participou" }),
+        didPlay ? node("dl", {}, [["Min.", log.minutes_played], ["Gols", log.goals], ["xG", log.xg], ["Finalizações", log.shots], ["No alvo", log.shots_on_target]].filter(([, value]) => metricAvailable(value)).map(([labelText, value]) => node("div", {}, [node("dt", { text: labelText }), node("dd", { text: formatValue(value) })]))) : node("p", { text: "Não participou" }),
       ]);
     }));
   }
@@ -4464,10 +4675,15 @@
         svg.append(svgNode("line", { x1: x - 2, y1: benchmarkY, x2: x + barWidth - 14, y2: benchmarkY, class: "player-minute-benchmark" }));
       }
       if (bin.shots) svg.append(svgNode("text", { x: x + (barWidth - 16) / 2, y: Math.max(18, y - 8), class: "player-minute-value", "text-anchor": "middle" }, String(bin.shots)));
-      if (bin.goals) svg.append(svgNode("circle", { cx: x + (barWidth - 16) / 2, cy: Math.max(pad, y - 7), r: 4 + bin.goals, class: "player-minute-goal" }));
+      // A bolinha de gols fica ACIMA do número (antes cobria o valor da barra).
+      if (bin.goals) svg.append(svgNode("circle", { cx: x + (barWidth - 16) / 2, cy: Math.max(12 + bin.goals, Math.max(18, y - 8) - 16), r: 4 + bin.goals, class: "player-minute-goal" }));
       svg.append(svgNode("text", { x: x + (barWidth - 16) / 2, y: height - 16, class: "chart-axis", "text-anchor": "middle" }, bin.label));
     });
-    return node("article", { class: "player-distribution-panel" }, [node("h3", { text: "Finalizações por minuto" }), node("div", { class: "svg-chart" }, svg)]);
+    const legend = [
+      bins.some(bin => bin.goals) ? node("span", {}, [node("i", { class: "legend-dot is-goal-dot" }), "Faixa com gol"]) : null,
+      bins.some(bin => bin.average !== undefined) ? node("span", {}, [node("i", { class: "legend-dash" }), "Média da posição"]) : null,
+    ].filter(Boolean);
+    return node("article", { class: "player-distribution-panel" }, [node("h3", { text: "Finalizações por minuto" }), node("div", { class: "svg-chart" }, [svg, legend.length ? node("div", { class: "chart-legend" }, legend) : null])]);
   }
 
   function playerShotQualityChart(shots) {
@@ -4485,7 +4701,8 @@
       const bar = svgNode("rect", { x, y, width: barWidth - 16, height: h, rx: 2, class: "player-minute-bar", tabindex: "0" });
       svg.append(attachChartTooltip(bar, `${bin.label} · ${bin.shots} finalizações · ${bin.goals} gols · ${formatValue(bin.xg)} xG total`));
       if (bin.shots) svg.append(svgNode("text", { x: x + (barWidth - 16) / 2, y: Math.max(18, y - 8), class: "player-minute-value", "text-anchor": "middle" }, String(bin.shots)));
-      if (bin.goals) svg.append(svgNode("circle", { cx: x + (barWidth - 16) / 2, cy: Math.max(pad, y - 7), r: 4 + bin.goals, class: "player-minute-goal" }));
+      // A bolinha de gols fica ACIMA do número (antes cobria o valor da barra).
+      if (bin.goals) svg.append(svgNode("circle", { cx: x + (barWidth - 16) / 2, cy: Math.max(12 + bin.goals, Math.max(18, y - 8) - 16), r: 4 + bin.goals, class: "player-minute-goal" }));
       svg.append(svgNode("text", { x: x + (barWidth - 16) / 2, y: height - 16, class: "chart-axis", "text-anchor": "middle" }, bin.label));
     });
     return node("article", { class: "player-distribution-panel" }, [
@@ -4508,6 +4725,14 @@
         node("span", { text: labelText }), node("span", { class: "player-distribution-track" }, node("span", { style: `width:${value / max * 100}%` })), node("strong", { text: value }),
       ])))]);
     }));
+  }
+
+  // StatsBomb rows carry the TEAM's group on knockout matches too (2018 final -> "C", 3rd place -> "G"), so
+  // `group_name` alone cannot tell a group match from a knockout one: only trust it in the group stage.
+  function matchGroupName(match) {
+    if (!match?.group_name) return null;
+    const stage = String(match.competition_stage ?? match.stage ?? "");
+    return !stage || /group|grupo/i.test(stage) ? match.group_name : null;
   }
 
   function matchStageLabel(matchOrStage) {
@@ -4536,11 +4761,10 @@
   function matchTeamLink(teamNameValue, teamId, defined) {
     const display = translateTeamsInText(teamNameValue || "A definir");
     if (!defined || !teamId) return node("span", { class: "matches-calendar-team is-placeholder", title: display }, [node("span", { text: display })]);
-    return profileLink("team", teamId, {
-      className: "matches-calendar-team",
-      attrs: { title: display },
-      children: [flagNode(teamNameValue), node("span", { text: display })],
-    });
+    // Plain text, not a nested link: the whole row is already one link (to the match). A team <a> inside it
+    // swallowed clicks near the score (they opened the TEAM profile) and was an interactive element within an
+    // interactive element (a11y audit 2026-12-05); team profiles stay one click away from the match page.
+    return node("span", { class: "matches-calendar-team", title: display }, [flagNode(teamNameValue), node("span", { text: display })]);
   }
 
 
@@ -4561,15 +4785,18 @@
     const hasScore = match?.home_score !== null && match?.home_score !== undefined
       && match?.away_score !== null && match?.away_score !== undefined;
     const score = hasScore && (finished || live) ? `${formatValue(match.home_score)}–${formatValue(match.away_score)}` : "×";
+    // A game settled on penalties used to read "1–1 Encerrado": say who won it from the spot.
+    const shootout = finished && metricAvailable(match?.penalty_home_score) && metricAvailable(match?.penalty_away_score)
+      ? `${formatValue(match.penalty_home_score)}–${formatValue(match.penalty_away_score)}` : null;
     const row = node("article", {
       class: `matches-calendar-row is-${status.toLowerCase().replace(/[^a-záàâãéêíóôõúç]+/gi, "-")}${!match?.home_defined && !match?.away_defined ? " is-undefined" : ""}`,
       role: match?.match_id ? "link" : null, tabIndex: match?.match_id ? 0 : -1,
-      "aria-label": `${translateTeamsInText(match?.home_team)} ${score} ${translateTeamsInText(match?.away_team)}. ${status}.`,
+      "aria-label": `${translateTeamsInText(match?.home_team)} ${score} ${translateTeamsInText(match?.away_team)}. ${shootout ? `Decidido nos pênaltis por ${shootout}. ` : ""}${status}.`,
     }, [
       node("div", { class: "matches-calendar-time" }, [
         matchDayBadge(match),
         node("time", { dateTime: match?.match_date || "", title: "Horários em Brasília", text: grouping === "date" ? competitionKickoffLabel(match?.match_date).split(" · ").at(-1) : competitionKickoffLabel(match?.match_date) }),
-        match?.group_name ? groupTag(match.group_name) : node("small", { text: matchStageLabel(match) }),
+        matchGroupName(match) ? groupTag(matchGroupName(match)) : node("small", { text: matchStageLabel(match) }),
       ]),
       node("div", { class: "matches-calendar-scoreline" }, [
         matchTeamLink(match?.home_team, match?.home_team_id, match?.home_defined),
@@ -4578,7 +4805,7 @@
           : node("strong", { text: score }),
         matchTeamLink(match?.away_team, match?.away_team_id, match?.away_defined),
       ]),
-      node("span", { class: "matches-calendar-status", text: status }),
+      node("span", { class: "matches-calendar-status", text: shootout ? `Pênaltis ${shootout}` : status }),
       node("span", { class: "matches-calendar-open", "aria-hidden": "true", text: "→" }),
     ]);
     if (match?.match_id) {
@@ -4665,7 +4892,8 @@
     const element = node("div", { class: "matches-filter-bar" }, [
       node("div", { class: "matches-filter-primary" }, [
         node("div", { class: "matches-filter-pill-row" }, [node("small", { text: "Fase" }), pillGroup("stage", stages.map(item => [item.stage, item.stage_label]))]),
-        node("div", { class: "matches-filter-pill-row" }, [node("small", { text: "Status" }), pillGroup("status", statusOptions.map(value => [value, value]))]),
+        // Once every game is over the only status is "Encerrado": the row ("Todos / Encerrado") filtered nothing.
+        statusOptions.length > 1 ? node("div", { class: "matches-filter-pill-row" }, [node("small", { text: "Status" }), pillGroup("status", statusOptions.map(value => [value, value]))]) : null,
       ]),
       hasSecondaryValues ? node("details", { class: "matches-filter-more" }, [
         node("summary", { text: "Mais filtros" }),
@@ -4674,7 +4902,7 @@
       node("div", { class: "matches-filter-actions" }, [
         hasUpcoming ? node("button", { type: "button", text: "Hoje", onclick: () => setShortcut("date", new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date())) }) : null,
         hasUpcoming ? node("button", { type: "button", text: "Próximos jogos", onclick: () => setShortcut("status", "Próximos") }) : null,
-        node("button", { type: "button", text: "Encerrados", onclick: () => setShortcut("status", "Encerrado") }),
+        statusOptions.length > 1 ? node("button", { type: "button", text: "Encerrados", onclick: () => setShortcut("status", "Encerrado") }) : null,
         node("button", { type: "button", class: "is-clear", text: "Limpar filtros", onclick: clear }),
       ]),
     ]);
@@ -4720,7 +4948,7 @@
         const query = selected.search.trim().toLocaleLowerCase("pt-BR");
         const searchable = `${displayTeamName(match.home_team)} ${displayTeamName(match.away_team)} ${match.home_team || ""} ${match.away_team || ""}`.toLocaleLowerCase("pt-BR");
         return (!query || searchable.includes(query))
-          && (selected.group === "all" || match.group_name === selected.group)
+          && (selected.group === "all" || matchGroupName(match) === selected.group)
           && (selected.stage === "all" || match.stage === selected.stage)
           && (selected.team === "all" || teams.includes(selected.team))
           && (selected.date === "all" || match.local_date === selected.date)
@@ -4949,7 +5177,7 @@
   const UNIT_SINGULAR_FORMS = {
     gols: "gol", chutes: "chute", passes: "passe", ações: "ação",
     desarmes: "desarme", cortes: "corte", duelos: "duelo", defesas: "defesa",
-    vermelhos: "vermelho", eventos: "evento",
+    vermelhos: "vermelho", "cartões vermelhos": "cartão vermelho", eventos: "evento",
   };
   function singularizeUnit(value, unit) {
     if (!unit) return unit;
@@ -5012,7 +5240,7 @@
       eventTimeline(primary, "event-timeline-summary"),
       complete.length ? node("details", { class: "moments-disclosure" }, [
         node("summary", {}, [
-          node("span", { text: "Ver timeline completa" }),
+          node("span", { text: "Ver a linha do tempo completa" }),
           node("strong", { text: `${complete.length} eventos` }),
         ]),
         eventTimeline(complete, "event-timeline-complete"),
@@ -5031,7 +5259,8 @@
   function matchCenterHero(match) {
     const home = displayTeamName(match?.home_team), away = displayTeamName(match?.away_team);
     return node("header", { class: "match-center-hero" }, [
-      node("h1", { class: "sr-only", text: `${home} x ${away} — Copa do Mundo ${state.year}` }),
+      routeLink("← Todas as partidas", "matches", null, { className: "action-link match-back-link" }),
+      node("h1", { class: "sr-only", text: `${home} x ${away} — ${competitionName(state.edition)} ${state.year}` }),
       scoreCard(match, { hero: true }),
     ]);
   }
@@ -5059,13 +5288,18 @@
       node("a", { class: `match-subnav-link${index === 0 ? " is-active" : ""}`, href, text: labelText, onclick: event => {
         if (!isPlainNavigationClick(event)) return;
         event.preventDefault();
-        document.querySelector(href)?.scrollIntoView({ behavior: "smooth", block: "start" });
+        document.querySelector(href)?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
       } })
     ));
   }
 
   function activateMatchSubnav(nav) {
     state.matchSubnavObserver?.disconnect();
+    // Sections are conditional (Pênaltis only exists when the match had penalties, Escalações only with a
+    // lineup...): a link to a section that was not rendered did nothing when clicked, so drop it.
+    nav.querySelectorAll(".match-subnav-link").forEach(link => {
+      if (!document.querySelector(link.getAttribute("href"))) link.remove();
+    });
     const links = [...nav.querySelectorAll(".match-subnav-link")];
     const sections = links.map(link => document.querySelector(link.getAttribute("href"))).filter(Boolean);
     if (!sections.length || !("IntersectionObserver" in window)) return;
@@ -5187,7 +5421,7 @@
     return dictionaryBarChart(ranked, [
       { key: "progressive_passes", label: "Passes progressivos", color: "#3bd7d0", value: player => number(player.progressive_passes) || 0 },
       { key: "progressive_carries", label: "Conduções progressivas", color: "#f52563", value: player => number(player.progressive_carries) || 0 },
-      { key: "progressive_distance", label: "Distância em progressão", color: "#f8d84d", unit: " un.", value: player => number(player.progressive_distance) || 0 },
+      { key: "progressive_distance", label: "Distância em progressão", color: "#f8d84d", unit: " m", value: player => number(player.progressive_distance) || 0 },
     ], "Progressões dos jogadores");
   }
 
@@ -5201,7 +5435,7 @@
     const players = data.players || [];
     return node("div", { class: "chart-grid-3" }, [
       ["Construtores de jogo", "xA e passes progressivos dos principais criadores da partida.", playmakerChart(players)],
-      ["Intensidade defensiva", "Counterpress e intensidade baseada no PPDA. Quanto menor o PPDA, maior a pressão.", defensiveIntensityChart(data.stats_comparison, match)],
+      ["Intensidade defensiva", "Contrapressão e intensidade baseada no PPDA. Quanto menor o PPDA, maior a pressão.", defensiveIntensityChart(data.stats_comparison, match)],
       ["Progressões dos jogadores", "Passes, conduções e distância percorrida em progressão durante a partida.", progressionChart(players)],
     ].map(([title, description, chart]) => node("article", { class: "chart-card" }, [
       node("div", { class: "chart-card-head" }, [node("h3", { text: title }), node("p", { text: description })]),
@@ -5221,7 +5455,7 @@
       ppda: number(ppda?.[team]),
     }));
     return dictionaryBarChart(rows, [
-      { key: "counterpress", label: "Counterpress", color: "#3bd7d0", unit: " ações", value: row => row.counterpress },
+      { key: "counterpress", label: "Contrapressão", color: "#3bd7d0", unit: " ações", value: row => row.counterpress },
       { key: "ppda", label: "PPDA (menor = mais pressão)", color: "#f8d84d", value: row => row.ppda ?? 0 },
     ], "Intensidade defensiva");
   }
@@ -5256,11 +5490,14 @@
 
   const LOWER_IS_BETTER_METRICS = ["fouls", "yellow_cards", "yellow_cards_per_game", "red_cards", "big_chances_missed", "offsides", "dispossessed", "ppda"];
 
+  // Comparison rows are raw numbers; possession is the one metric whose unit is certain (the two sides add up to 100).
+  const comparisonValue = (row, value) => `${formatValue(value)}${row.metric === "ball_possession" && metricAvailable(value) ? "%" : ""}`;
+
   function comparisonBars(rows, className = "", kits = null) {
     if (!rows?.length) return emptyState("Visão geral indisponível", "As métricas comparativas ainda não estão disponíveis para esta partida.");
     return node("div", { class: `comparison-stack ${className}`.trim() }, rows.map(row => {
       const lowerIsBetter = LOWER_IS_BETTER_METRICS.includes(row.metric);
-      const title = `${metricName(row.metric)} · ${displayTeamName(row.home_team)}: ${formatValue(row.home_value)} · ${displayTeamName(row.away_team)}: ${formatValue(row.away_value)}${lowerIsBetter ? " · Menor é melhor" : ""}`;
+      const title = `${metricName(row.metric)} · ${displayTeamName(row.home_team)}: ${comparisonValue(row, row.home_value)} · ${displayTeamName(row.away_team)}: ${comparisonValue(row, row.away_value)}${lowerIsBetter ? " · Menor é melhor" : ""}`;
       return node("div", {
         class: `comparison-row${lowerIsBetter ? " is-lower-better" : ""}`,
         tabIndex: 0,
@@ -5268,7 +5505,7 @@
         "data-tooltip": title,
         style: matchPalette(row.home_team, row.away_team, kits),
       }, [
-        node("strong", { class: "comparison-value", text: formatValue(row.home_value) }),
+        node("strong", { class: "comparison-value", text: comparisonValue(row, row.home_value) }),
         node("div", { class: "comparison-main" }, [
           node("span", { class: "comparison-label", text: metricName(row.metric) }),
           node("div", { class: "comparison-track" }, [
@@ -5282,7 +5519,7 @@
             }),
           ]),
         ]),
-        node("strong", { class: "comparison-value", text: formatValue(row.away_value) }),
+        node("strong", { class: "comparison-value", text: comparisonValue(row, row.away_value) }),
       ]);
     }));
   }
@@ -5300,9 +5537,9 @@
           const lower = LOWER_IS_BETTER_METRICS.includes(row.metric);
           return node("tr", {}, [
             node("th", { scope: "row", text: metricName(row.metric) }),
-            node("td", { text: formatValue(row.home_value) }),
-            node("td", { text: formatValue(row.away_value) }),
-            node("td", { class: "overview-reading", text: lower ? "Menor é melhor" : "Maior valor em destaque" }),
+            node("td", { text: comparisonValue(row, row.home_value) }),
+            node("td", { text: comparisonValue(row, row.away_value) }),
+            node("td", { class: "overview-reading", text: lower ? "Menor é melhor" : "Maior é melhor" }),
           ]);
         })),
       ]),
@@ -5442,13 +5679,18 @@
     } else {
       content.replaceChildren(overviewGroupsNode(rowsAll, kits));
     }
+    // One toolbar row: period tabs on the left, team legend on the right (they used to be stacked with
+    // very different sizes — a tiny legend glued on top of big tabs). The reading hint becomes its own
+    // quiet caption instead of a third item squeezed into the legend.
     return node("div", { class: "match-overview-content" }, [
-      node("div", { class: "comparison-team-legend", style: matchPalette(match?.home_team, match?.away_team, kits) }, [
-        node("span", {}, [node("i", { class: "legend-dot is-home" }), teamLabel(match?.home_team)]),
-        node("span", {}, [node("i", { class: "legend-dot is-away" }), teamLabel(match?.away_team)]),
-        node("small", { text: "Em faltas, cartões e PPDA, menor é melhor." }),
+      node("div", { class: "overview-toolbar" }, [
+        toggle,
+        node("div", { class: "comparison-team-legend", style: matchPalette(match?.home_team, match?.away_team, kits) }, [
+          node("span", {}, [node("i", { class: "legend-dot is-home" }), teamLabel(match?.home_team)]),
+          node("span", {}, [node("i", { class: "legend-dot is-away" }), teamLabel(match?.away_team)]),
+        ]),
       ]),
-      toggle,
+      node("p", { class: "overview-note", text: "Em faltas, cartões e PPDA, menor é melhor." }),
       content,
     ]);
   }
@@ -5476,6 +5718,17 @@
     if (!differs) return `xG acumulado dos chutes: ${byShot}.`;
     const overview = teams.map(team => `${displayTeamName(team)} ${formatValue(officialValues[team])} xG`).join(" · ");
     return `xG do mapa de chutes: ${byShot}. xG agregado da visão geral: ${overview}. Pequenas diferenças refletem a fonte de cada cálculo.`;
+  }
+
+  // The placar counts own goals, but an own goal is not a shot: the shot map and the xG flow can draw fewer goals than the
+  // score (final 2018: 4×2 = 6 goals, 5 stars). Say so instead of leaving the reader to count.
+  function goalsDrawnNote(data, match) {
+    const total = (number(match?.home_score) ?? NaN) + (number(match?.away_score) ?? NaN);
+    if (!Number.isFinite(total) || total <= 0 || !data.shot_map?.length) return null;
+    const drawn = data.shot_map.filter(shot => shot.is_goal && !(number(shot.period) >= 5) && shot.penalty_phase !== "shootout").length;
+    if (drawn >= total) return null;
+    const missing = total - drawn;
+    return `Mapa e fluxo mostram ${formatValue(drawn)} dos ${formatValue(total)} gols da partida: ${missing === 1 ? "o outro foi um gol contra" : `os outros ${formatValue(missing)} foram gols contra`}, que não são finalizações e por isso não entram nestes gráficos.`;
   }
 
   const PENALTY_RESULT_LABELS = { goal: "Gol", save: "Defendida pelo goleiro", saved: "Defendida pelo goleiro", miss: "Para fora", post: "Na trave" };
@@ -5629,6 +5882,7 @@
       node("article", { class: "finalizations-panel" }, [
         node("div", { class: "subsection-heading" }, node("h3", { text: "Fluxo de xG" })),
         context ? node("p", { class: "xg-context", text: context }) : null,
+        goalsDrawnNote(data, match) ? node("p", { class: "xg-context", text: goalsDrawnNote(data, match) }) : null,
         data.xg_flow?.length
           ? xgFlowPlot(data.xg_flow, matchKits(data.match))
           : emptyState("Fluxo de xG ainda não disponível para esta partida."),
@@ -5703,7 +5957,9 @@
       const valueRadius = radius * Math.max(0, Math.min(100, leaderByAxis.get(point.axis.axis))) / 100;
       return { ...point, x: center + Math.cos(point.angle) * valueRadius, y: center + Math.sin(point.angle) * valueRadius };
     }) : [];
-    const svg = svgNode("svg", { viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": title });
+    // Margem lateral: rótulos longos ("Participação", "Progressão") nos eixos diagonais passavam da borda do cartão.
+    const sideMargin = large ? 64 : 54;
+    const svg = svgNode("svg", { viewBox: `${-sideMargin} 0 ${size + sideMargin * 2} ${size}`, role: "img", "aria-label": title });
     svg.append(svgNode("title", {}, title));
     [0.33, 0.66, 1].forEach(scale => {
       const ring = points.map(point => `${center + Math.cos(point.angle) * radius * scale},${center + Math.sin(point.angle) * radius * scale}`).join(" ");
@@ -5711,7 +5967,18 @@
     });
     points.forEach(point => {
       svg.append(svgNode("line", { x1: center, y1: center, x2: point.gridX, y2: point.gridY, class: "radar-axis" }));
-      svg.append(svgNode("text", { x: point.labelX, y: point.labelY + 3, class: "radar-label", "text-anchor": point.labelX < center - 8 ? "end" : point.labelX > center + 8 ? "start" : "middle" }, axisLabel(point.axis)));
+      // Rótulos de várias palavras ("Participação com bola") quebram em duas linhas em vez de estourar a margem lateral.
+      const labelText = axisLabel(point.axis), words = labelText.split(" ");
+      const label = svgNode("text", { x: point.labelX, y: point.labelY + (words.length > 2 ? -2 : 3), class: "radar-label", "text-anchor": point.labelX < center - 8 ? "end" : point.labelX > center + 8 ? "start" : "middle" });
+      if (words.length > 2 || (words.length === 2 && labelText.length > 13)) {
+        const split = Math.ceil(words.length / 2);
+        [words.slice(0, split).join(" "), words.slice(split).join(" ")].forEach((line, lineIndex) => {
+          const span = svgNode("tspan", { x: point.labelX, dy: lineIndex === 0 ? "0" : "1.1em" });
+          span.textContent = line;
+          label.append(span);
+        });
+      } else label.textContent = labelText;
+      svg.append(label);
     });
     if (hasLeader) svg.append(svgNode("polygon", { points: leaderPoints.map(point => `${point.x},${point.y}`).join(" "), class: "radar-leader-line" }));
     if (benchmark.length) svg.append(svgNode("polygon", { points: benchmarkPoints.map(point => `${point.x},${point.y}`).join(" "), class: "radar-benchmark-area" }));
@@ -6335,7 +6602,7 @@
       { key: "player_name", label: "Jogador", value: player => player.player_name, render: player => player.player_id
         ? profileLink("player", player.player_id, { className: "player-name-button", labelText: player.player_name })
         : node("span", { class: "player-name-button", text: player.player_name }) },
-      { key: "team_name", label: "Time", value: player => displayTeamName(player.team_name), render: player => teamLabel(player.team_name) },
+      { key: "team_name", label: "Seleção", value: player => displayTeamName(player.team_name), render: player => teamLabel(player.team_name) },
       { key: "position", label: "Pos.", value: player => resolvedPlayerPosition(player, true) },
       { key: "minutes_played", label: "Min.", value: player => number(player.minutes_played) },
       { key: "impact_score", label: "Impacto", value: player => number(player.impact_score) },
@@ -6411,7 +6678,8 @@
     function drawDetail() {
       const actionMap = playerActionPanel(actionEvents, selected);
       const breakdown = playerPerformanceBreakdown(selected);
-      detail.replaceChildren(
+      // replaceChildren(null) escreve o texto "null": nós opcionais (breakdown/actionMap/radar) são filtrados.
+      detail.replaceChildren(...[
         node("div", { class: "player-detail-head" }, [
           node("div", {}, [
             node("p", { class: "eyebrow", text: selected.team_name ? displayTeamName(selected.team_name) : "Jogador" }),
@@ -6431,12 +6699,12 @@
           ["xG", selected.xg],
           ["xA", selected.xa],
           ["Passes certos", selected.accurate_passes],
-          ["Precisão passe", selected.pass_accuracy !== null && selected.pass_accuracy !== undefined ? `${formatValue(selected.pass_accuracy)}%` : null],
+          ["Precisão de passe", selected.pass_accuracy !== null && selected.pass_accuracy !== undefined ? `${formatValue(selected.pass_accuracy)}%` : null],
           ["Ações defensivas", defensiveActions(selected)],
         ].map(([key, value]) => node("div", {}, [node("dt", { text: key }), node("dd", { text: formatValue(value) })]))),
         breakdown,
-        actionMap
-      );
+        actionMap,
+      ].filter(Boolean));
     }
 
     function drawRows() {
@@ -6492,7 +6760,7 @@
         ]),
       ]),
       node("label", {}, [
-        node("span", { text: "Min. minutos" }),
+        node("span", { text: "Mínimo de minutos" }),
         node("input", {
           type: "number", min: "0", max: "120", step: "5", value: "0",
           onchange: event => { filters.minMinutes = Math.max(0, number(event.target.value) || 0); applyFilters(); },
@@ -6617,7 +6885,7 @@
     if (data.prognosis) {
       const fragment = document.createDocumentFragment();
       fragment.append(matchCenterHero(match));
-      fragment.append(section("Prognóstico", null, matchPrognosisPanel(data.prognosis, match), "", "match-prognosis"));
+      fragment.append(section("Campanha até aqui", null, matchPrognosisPanel(data.prognosis, match), "", "match-prognosis"));
       els.view.replaceChildren(fragment);
       return;
     }
@@ -6641,7 +6909,7 @@
       : data.match_story || [];
     fragment.append(section("História do jogo", null, matchStoryPanel(storyLines), "", "match-summary"));
     if (isStatsBombGeneric) {
-      fragment.append(section("Top 3 impactos", null, topImpactsPanel(data.top_impacts || []), "", "match-impact"));
+      fragment.append(section("Três maiores impactos", null, topImpactsPanel(data.top_impacts || []), "", "match-impact"));
     } else {
       fragment.append(section("Top impactos da partida", null, impactPanel(data.players || []), "", "match-impact"));
     }
@@ -6653,7 +6921,7 @@
       fragment.append(section("Radares dos jogadores", null, playerRadarGrid(data.players || []), "wide-chart", "match-player-radars"));
       fragment.append(section("Rede de passes", null, passNetwork(data.action_events, match, matchKits(match), data.players), "wide-chart", "match-pass-network"));
       const hasPressures = (data.action_events || []).some(event => event.event_type === "Pressure" && number(event.x) !== null && number(event.y) !== null);
-      fragment.append(section("Mapa de pressão", null, pressureMapImage(data.year, match.match_key || match.match_id, hasPressures), "wide-chart", "match-pressure-map"));
+      fragment.append(section("Mapa de pressão", null, pressureMapImage(data.year, match.match_key || match.match_id, hasPressures, match, data.action_events), "wide-chart", "match-pressure-map"));
       fragment.append(section("Gráficos de dicionário", null, dictionaryChartsPanel(data, match), "wide-chart", "match-dictionary-charts"));
     } else if (matchPenaltyShots(data).some(shot => shot.is_penalty)) {
       fragment.append(section("Pênaltis", null, penaltyGoalDiagram(matchPenaltyShots(data), match), "", "match-penalties"));
@@ -7009,6 +7277,12 @@
   function bestThirdSlots() {
     return number(state.competitionData?.best_third_slots) || 8;
   }
+  // A "best thirds" format lets SEVERAL thirds through (2019: 4, 2026: 8). A lone third that reached the
+  // knockout is a tie-break outcome (2018: Japão passou à frente de Senegal por fair play), not a format feature.
+  function hasBestThirdsFormat(data) {
+    if (state.year === DEFAULT_YEAR) return true;
+    return Boolean(data?.best_thirds?.length) && (number(data?.best_third_slots) || 0) >= 2;
+  }
   function firstKnockoutRoundLabel() {
     if (state.year === DEFAULT_YEAR) return "Fase de 32";
     return state.competitionData?.knockout?.rounds?.[0]?.name || "mata-mata";
@@ -7020,7 +7294,9 @@
     }
     if (position <= 2) return "Classificado";
     const qualifiedThirds = new Set((state.competitionData.best_thirds || []).slice(0, bestThirdSlots()).map(item => item.team_id));
-    if (position === 3 && qualifiedThirds.has(team.team_id)) return "Classificado como melhor terceiro";
+    if (position === 3 && qualifiedThirds.has(team.team_id)) {
+      return hasBestThirdsFormat(state.competitionData) ? "Classificado como melhor terceiro" : "Classificado no desempate";
+    }
     return "Eliminado";
   }
 
@@ -7190,7 +7466,7 @@
   }
 
   function bestThirdsTable(rows) {
-    const headers = ["Rank", "Grupo", "Seleção", "J", "Pts", "SG", "GP", "Status"];
+    const headers = ["Pos.", "Grupo", "Seleção", "J", "Pts", "SG", "GP", "Status"];
     return node("div", { class: "competition-table-scroll" }, node("table", { class: "best-thirds-table" }, [
       node("thead", {}, node("tr", {}, headers.map(header => node("th", { text: header, scope: "col" })))),
       node("tbody", {}, rows.map(team => {
@@ -7234,7 +7510,7 @@
     return node("span", { class: "knockout-team is-placeholder", text: placeholder, title: placeholder });
   }
 
-  function knockoutMatchCard(match) {
+  function knockoutMatchCard(match, round = null) {
     const hasScore = match?.home_score !== null && match?.home_score !== undefined
       && match?.away_score !== null && match?.away_score !== undefined;
     const status = competitionMatchStatus(match);
@@ -7249,7 +7525,8 @@
         ? `${displayTeamName(match.winner_name)} venceu nos pênaltis por ${formatValue(winnerPenalties)}–${formatValue(loserPenalties)}`
         : `${displayTeamName(match.winner_name)} avançou nos pênaltis`;
     } else if (match?.winner_name) {
-      resultNote = `${displayTeamName(match.winner_name)} classificado`;
+      const verdict = /^final$/i.test(String(round?.name || "").trim()) ? "campeã" : isThirdPlaceRound(round) ? "terceira colocada" : "classificada";
+      resultNote = `${displayTeamName(match.winner_name)} ${verdict}`;
     }
     const card = node("article", {
       class: `knockout-match${match?.match_id ? " is-clickable" : ""}${match?.decided_by === "penalties" ? " is-penalties" : ""}`,
@@ -7294,12 +7571,43 @@
     return wrap;
   }
 
+  const isThirdPlaceRound = round => /terceiro|3[ºo°]\s*lugar|third/i.test(String(round?.name || ""));
+
+  // Em cada fase os jogos ficam entre os dois jogos de onde vieram os classificados (a coluna usa space-around, então a
+  // posição vertical só é honesta se a ordem for a da chave). As edições StatsBomb listam por data: aqui a ordem sai
+  // do próprio mata-mata, de trás para frente (cada classificado → o jogo que ele venceu na fase anterior). Se algum
+  // elo não puder ser resolvido (fase em andamento, times a definir), mantém a ordem original.
+  function bracketOrderedRounds(rounds) {
+    const tree = rounds.filter(round => !isThirdPlaceRound(round));
+    const last = tree[tree.length - 1];
+    if (tree.length < 2 || last?.matches?.length !== 1) return rounds;
+    const orderedMatches = new Map([[last, last.matches.slice()]]);
+    for (let index = tree.length - 2; index >= 0; index -= 1) {
+      const pool = tree[index].matches.slice(), upper = orderedMatches.get(tree[index + 1]), ordered = [];
+      for (const match of upper) {
+        for (const side of [match.home, match.away]) {
+          const name = side?.defined ? side.team_name : null;
+          const feeder = name ? pool.find(candidate => candidate.winner_name === name) : null;
+          if (!feeder) return rounds;
+          ordered.push(feeder);
+          pool.splice(pool.indexOf(feeder), 1);
+        }
+      }
+      if (pool.length) return rounds;
+      orderedMatches.set(tree[index], ordered);
+    }
+    return rounds.map(round => (orderedMatches.has(round) ? { ...round, matches: orderedMatches.get(round) } : round));
+  }
+
   function knockoutBoard(knockout) {
-    const board = node("div", { class: "knockout-board" }, node("div", { class: "knockout-board-inner" },
-      (knockout.rounds || []).map(round => node("section", { class: `knockout-round${round.matches?.length ? "" : " is-empty"}` }, [
+    const rounds = bracketOrderedRounds(knockout.rounds || []);
+    // Column count follows the rounds the edition really has (2018/2019/2022/2023: 5, 2026: 6) instead of a fixed 6,
+    // which left an empty sixth column and pushed "Final" off screen on the editions without a round of 32.
+    const board = node("div", { class: "knockout-board" }, node("div", { class: "knockout-board-inner", style: `--knockout-columns:${Math.max(rounds.length, 1)}` },
+      rounds.map(round => node("section", { class: `knockout-round${round.matches?.length ? "" : " is-empty"}` }, [
         node("header", {}, [node("span", { text: "Fase" }), node("h3", { text: round.name })]),
         round.matches?.length
-          ? node("div", { class: "knockout-round-matches" }, round.matches.map(knockoutMatchCard))
+          ? node("div", { class: "knockout-round-matches" }, round.matches.map(match => knockoutMatchCard(match, round)))
           : node("div", { class: "knockout-empty", text: "Fase ainda a definir" }),
       ]))
     ));
@@ -7345,11 +7653,15 @@
     const lastDecided = decided.filter(stamp).sort((a, b) => stamp(b).localeCompare(stamp(a)))[0];
     const nextMatch = undecided.filter(match => stamp(match) && (match.home?.defined || match.away?.defined)).sort((a, b) => stamp(a).localeCompare(stamp(b)))[0];
     const path = rounds.filter(round => (round.matches || []).some(match => !isSettled(match))).map(round => round.name).join(" → ");
-    const lastDecidedLabel = lastDecided && (lastDecided.winner_name
+    // The final does not "eliminate" anyone: it crowns the champion (UX audit 2026-12-05).
+    const lastWasFinal = Boolean(lastDecided) && String(lastDecided.round_name).trim().toLowerCase() === "final";
+    const lastDecidedLabel = lastDecided && (lastDecided.winner_name && lastWasFinal
+      ? `${displayTeamName(lastDecided.winner_name)} campeã, vencendo ${displayTeamName([lastDecided.home?.team_name, lastDecided.away?.team_name].find(name => name && name !== lastDecided.winner_name))}`
+      : lastDecided.winner_name
       ? `${displayTeamName(lastDecided.winner_name)} eliminou ${displayTeamName([lastDecided.home?.team_name, lastDecided.away?.team_name].find(name => name && name !== lastDecided.winner_name))}`
       : `${compactMatchSideLabel(lastDecided.home)} ${formatValue(lastDecided.home_score)}–${formatValue(lastDecided.away_score)} ${compactMatchSideLabel(lastDecided.away)} (pênaltis)`);
     const cells = [
-      ["Fase atual", currentPhase],
+      [undecided.length ? "Fase atual" : "Última fase", currentPhase],
       alive ? ["Seleções vivas", `${alive}`] : null,
       lastDecided ? ["Último definido", lastDecidedLabel] : null,
       nextMatch ? ["Próximo jogo", `${compactMatchSideLabel(nextMatch.home)} x ${compactMatchSideLabel(nextMatch.away)} · ${homeFriendlyKickoff(nextMatch.kickoff_at || nextMatch.match_date)}`] : null,
@@ -7383,10 +7695,10 @@
       // vagas diretas de mata-mata (2026, 12 grupos) — os outros (8 grupos
       // de 4, top-2 preenche exatamente as oitavas) nunca tiveram esse
       // mecanismo, então a aba nem aparece pra eles.
-      ...(state.year === DEFAULT_YEAR || data.best_thirds?.length ? [{ view: "thirds", text: "Melhores terceiros" }] : []),
+      ...(hasBestThirdsFormat(data) ? [{ view: "thirds", text: "Melhores terceiros" }] : []),
       { view: "knockout", text: "Mata-mata" },
     ];
-    if (state.year === DEFAULT_YEAR || data.best_thirds?.length) {
+    if (hasBestThirdsFormat(data)) {
       views.thirds = node("div", { class: "competition-view", "data-view": "thirds", hidden: true });
     }
     const tabs = tabDefs.map((def, index) => node("button", {
@@ -7402,6 +7714,13 @@
         tab.classList.toggle("is-active", active);
         tab.setAttribute("aria-selected", String(active));
       });
+      revealActiveTab();
+    }
+    // On phones the tab strip scrolls sideways; centre the active tab so "Mata-mata" is not left half cut off.
+    function revealActiveTab() {
+      const active = tabs.find(tab => tab.classList.contains("is-active"));
+      if (!active || navigation.scrollWidth <= navigation.clientWidth) return;
+      navigation.scrollLeft = Math.max(0, active.offsetLeft - (navigation.clientWidth - active.offsetWidth) / 2);
     }
     tabs.forEach(tab => { tab.onclick = () => selectView(tab.dataset.view); });
     // Com a fase de grupos encerrada, o Mata-mata é o centro da experiência;
@@ -7413,14 +7732,15 @@
       : data.group_stage_complete ? "knockout" : "groups";
     if (defaultView !== "groups") selectView(defaultView);
     fragment.append(competitionStructuralSummary(data, currentPhase), navigation);
+    requestAnimationFrame(revealActiveTab);
 
     if (data.groups?.length) {
       const rows = [];
       for (let index = 0; index < data.groups.length; index += 2) rows.push(competitionGroupRow(data.groups.slice(index, index + 2)));
       const jump = node("div", { class: "group-jump-row", role: "navigation", "aria-label": "Ir para um grupo" }, data.groups.map(group =>
-        node("button", { type: "button", text: `Grupo ${group.name}`, onclick: () => document.getElementById(`grupo-${group.name}`)?.scrollIntoView({ behavior: "smooth", block: "start" }) })));
+        node("button", { type: "button", text: `Grupo ${group.name}`, onclick: () => document.getElementById(`grupo-${group.name}`)?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }) })));
       const digest = node("p", { class: "groups-digest", text: data.group_stage_complete
-        ? "Fase de grupos encerrada — classificação mantida como consulta histórica. Os classificados seguem no Mata-mata."
+        ? "Fase de grupos encerrada — classificação mantida como consulta histórica. Os classificados seguem no mata-mata."
         : `Classificação em disputa: os dois primeiros de cada grupo e os ${bestThirdSlots()} melhores terceiros avançam.` });
       groupsView.append(section("Fase de grupos", `${data.groups.length} grupos`, node("div", {}, [digest, jump, node("div", { class: "competition-groups-grid" }, rows)])));
     } else {
@@ -7481,7 +7801,17 @@
     // player_id/team_id now hold the internal id (a number) — String() on both
     // sides keeps this working whether `id` came from a URL (always a string)
     // or from in-memory state (already a number).
-    return list.find(row => String(row[internalKey]) === String(id) || String(row[rawKey]) === String(id)) || null;
+    // Internal ids first: on the StatsBomb editions a raw provider id can equal ANOTHER entity's internal id
+    // (17 players in 2018, 19 in 2022), so a single "either key" pass could open the wrong person.
+    return list.find(row => String(row[internalKey]) === String(id))
+      || list.find(row => String(row[rawKey]) === String(id))
+      || null;
+  }
+
+  // Id to send to /players/{id} and /teams/{id}: the API resolves the number as an INTERNAL id, so sending the
+  // raw provider id (`player_id` on StatsBomb rows) returned a different person whenever the two collided.
+  function apiEntityId(row, internalKey, rawKey) {
+    return row?.[internalKey] ?? row?.[rawKey] ?? null;
   }
 
   function profilePlayerSelector(players, filters, initialId = null) {
@@ -7492,7 +7822,7 @@
     const stateFilters = { search: "", team: "all", positionGroup: "all", inferredPosition: "all" };
     const results = node("div", { class: "profile-selector-results" });
     const detail = node("div", { class: "profile-analysis-host" });
-    const selected = node("div", { class: "profile-selected-entity", text: "Escolha um jogador para iniciar a análise." });
+    const selected = node("div", { class: "profile-selected-entity", text: initialId != null && !selectedId ? "Jogador não encontrado nesta edição. Escolha um jogador para iniciar a análise." : "Escolha um jogador para iniciar a análise." });
     const context = node("select", { disabled: true });
     const tabs = attachTabListKeyNav(node("div", { class: "player-profile-tabs", role: "tablist" }));
     const search = node("input", { type: "search", placeholder: "Buscar jogador", autocomplete: "off" });
@@ -7501,7 +7831,7 @@
     const inferredPosition = node("select", {}, [node("option", { value: "all", text: "Todas as posições" }), ...(filters.inferred_positions || []).map(value => node("option", { value, text: value }))]);
     const clear = node("button", { type: "button", class: "profile-clear", text: "Limpar seleção", disabled: true, onclick: clearSelection });
     const panel = node("section", { class: "profile-selector-panel" }, [
-      node("div", { class: "profile-selector-fields" }, [node("label", {}, [node("span", { text: "Buscar jogador" }), search]), node("label", {}, [node("span", { text: "Seleção" }), team]), node("label", {}, [node("span", { text: "Grupo bruto" }), positionGroup]), node("label", {}, [node("span", { text: "Posição inferida" }), inferredPosition])]),
+      node("div", { class: "profile-selector-fields" }, [node("label", {}, [node("span", { text: "Buscar jogador" }), search]), node("label", {}, [node("span", { text: "Seleção" }), team]), node("label", {}, [node("span", { text: "Grupo de posição" }), positionGroup]), node("label", {}, [node("span", { text: "Posição" }), inferredPosition])]),
       results,
       node("div", { class: "profile-selection-bar" }, [selected, clear]),
       node("div", { class: "profile-context-row" }, [node("label", {}, [node("span", { text: "Recorte da análise" }), context]), tabs]),
@@ -7516,7 +7846,7 @@
       const rows = matches.slice(0, 80);
       results.replaceChildren(...rows.map(player => node("button", { type: "button", class: player.player_id === selectedId ? "is-selected" : "", onclick: () => selectPlayer(player) }, [flagNode(player), node("span", {}, [node("strong", { text: personName(player) }), node("small", { text: `${displayTeamName(player.team_name)} · ${resolvedPlayerPosition(player)}` })])])));
       if (matches.length > rows.length) {
-        results.append(node("p", { class: "profile-selector-truncated", text: `Mostrando ${rows.length} de ${matches.length} jogadores — refine a busca para ver mais.` }));
+        results.append(node("p", { class: "profile-selector-truncated", text: `Mostrando ${formatValue(rows.length)} de ${formatValue(matches.length)} jogadores — refine a busca para ver mais.` }));
       }
     }
     function drawContext() {
@@ -7531,15 +7861,16 @@
       tabs.replaceChildren(...definitions.map(([key, labelText]) => node("button", { type: "button", role: "tab", class: key === activeTab ? "is-active" : "", text: labelText, "aria-selected": String(key === activeTab), onclick: () => { activeTab = key; drawTabs(); drawDetail(); detail.scrollIntoView({ block: "start" }); } })));
     }
     function drawDetail() {
-      if (!selectedId) { detail.replaceChildren(node("p", { class: "profile-empty", text: "Selecione um jogador para ver o perfil individual." })); return; }
-      if (!selectedData) { detail.replaceChildren(node("p", { class: "profile-loading", text: "Carregando perfil..." })); return; }
+      if (!selectedId) { detail.replaceChildren(); return; } // o seletor acima já pede a escolha
+      if (!selectedData) { detail.replaceChildren(node("p", { class: "profile-loading", text: "Carregando perfil…" })); return; }
       detail.replaceChildren(playerProfileView(selectedData, activeTab));
     }
     async function load() {
       const current = ++token; selectedData = null; drawDetail();
       const [scope, matchId] = scopeValue.startsWith("match:") ? ["match", scopeValue.slice(6)] : [scopeValue, null];
       const query = new URLSearchParams({ scope }); if (matchId) query.set("match_id", matchId);
-      try { const payload = await getJSON(`/editions/${state.year}/players/${encodeURIComponent(selectedId)}?${query}`); if (current !== token) return; selectedData = payload; drawContext(); drawTabs(); drawDetail(); }
+      const apiId = apiEntityId(players.find(player => player.player_id === selectedId), "player_internal_id", "player_id") ?? selectedId;
+      try { const payload = await getJSON(`/editions/${state.year}/players/${encodeURIComponent(apiId)}?${query}`); if (current !== token) return; selectedData = payload; drawContext(); drawTabs(); drawDetail(); }
       catch (error) { if (error?.name !== "AbortError") detail.replaceChildren(emptyState("Perfil indisponível", "Não foi possível carregar este recorte.")); }
     }
     const swap = node("button", { type: "button", class: "action-link profile-swap", text: "Trocar jogador", hidden: true, onclick: () => { panel.classList.remove("is-collapsed"); swap.hidden = true; search.focus(); } });
@@ -7549,6 +7880,7 @@
       // Escolhido o jogador, o seletor recolhe e o perfil vira o protagonista.
       panel.classList.add("is-collapsed"); swap.hidden = false;
       history.replaceState(null, "", profileHref("player", selectedId)); drawResults(); drawContext(); load();
+      document.title = `${personName(player)} · Perfil · ${state.year} · World Cup Analytics`;
     }
     function clearSelection() { token += 1; selectedId = null; selectedData = null; clear.disabled = true; context.disabled = true; panel.classList.remove("is-collapsed"); selected.textContent = "Escolha um jogador para iniciar a análise."; history.replaceState(null, "", `${routePath(state.year, "profile")}?type=player`); drawResults(); drawTabs(); drawDetail(); }
     search.oninput = event => { stateFilters.search = event.target.value; drawResults(); }; team.onchange = event => { stateFilters.team = event.target.value; drawResults(); }; positionGroup.onchange = event => { stateFilters.positionGroup = event.target.value; drawResults(); }; inferredPosition.onchange = event => { stateFilters.inferredPosition = event.target.value; drawResults(); }; context.onchange = event => { scopeValue = event.target.value; load(); };
@@ -7566,7 +7898,7 @@
     const results = node("div", { class: "profile-selector-results team-results" });
     const detail = node("div", { class: "profile-analysis-host" });
     const search = node("input", { type: "search", placeholder: "Buscar seleção", autocomplete: "off" });
-    const selected = node("div", { class: "profile-selected-entity", text: "Escolha uma seleção para iniciar a análise." });
+    const selected = node("div", { class: "profile-selected-entity", text: initialId != null && !selectedId ? "Seleção não encontrada nesta edição. Escolha uma seleção para iniciar a análise." : "Escolha uma seleção para iniciar a análise." });
     const tabs = attachTabListKeyNav(node("div", { class: "player-profile-tabs team-profile-tabs", role: "tablist", "aria-label": "Visualização da seleção" }));
     function drawResults() {
       const query = search.value.trim().toLocaleLowerCase("pt-BR");
@@ -7583,8 +7915,8 @@
       tabs.replaceChildren(...definitions.map(([key, labelText]) => node("button", { type: "button", role: "tab", class: key === activeTab ? "is-active" : "", text: labelText, "aria-selected": String(key === activeTab), onclick: () => { activeTab = key; drawTabs(); drawDetail(); detail.scrollIntoView({ block: "start" }); } })));
     }
     function drawDetail() {
-      if (!selectedId) { detail.replaceChildren(node("p", { class: "profile-empty", text: "Selecione uma seleção para ver o perfil individual." })); return; }
-      if (!selectedData) { detail.replaceChildren(node("p", { class: "profile-loading", text: "Carregando perfil..." })); return; }
+      if (!selectedId) { detail.replaceChildren(); return; } // o seletor acima já pede a escolha
+      if (!selectedData) { detail.replaceChildren(node("p", { class: "profile-loading", text: "Carregando perfil…" })); return; }
       detail.replaceChildren(teamProfileView(selectedData, activeTab));
     }
     const swapTeam = node("button", { type: "button", class: "action-link profile-swap", text: "Trocar seleção", onclick: event => { event.currentTarget.closest(".profile-selector-panel")?.classList.remove("is-collapsed"); search.focus(); } });
@@ -7593,7 +7925,9 @@
       selected.closest(".profile-selector-panel")?.classList.add("is-collapsed");
       selected.replaceChildren(flagNode(team), node("strong", { text: teamName(team) }), node("span", { text: team.group_name ? `Grupo ${team.group_name}` : `Copa ${state.year}` }), swapTeam);
       history.replaceState(null, "", profileHref("team", selectedId)); drawResults(); drawTabs(); drawDetail();
-      try { const payload = await getJSON(`/editions/${state.year}/teams/${encodeURIComponent(selectedId)}`); if (current === token) { selectedData = payload; drawTabs(); drawDetail(); } }
+      document.title = `${teamName(team)} · Perfil · ${state.year} · World Cup Analytics`;
+      const apiId = apiEntityId(team, "team_internal_id", "team_id") ?? selectedId;
+      try { const payload = await getJSON(`/editions/${state.year}/teams/${encodeURIComponent(apiId)}`); if (current === token) { selectedData = payload; drawTabs(); drawDetail(); } }
       catch (error) { if (error?.name !== "AbortError") detail.replaceChildren(emptyState("Perfil indisponível", "Não foi possível carregar esta seleção.")); }
     }
     search.oninput = drawResults; drawResults(); if (selectedId) selectTeam(teams.find(team => team.team_id === selectedId));
@@ -7666,7 +8000,7 @@
     // with the stronger case keeps it — repeated mirrored cards dilute the editorial value.
     const candidates = [];
     const sides = [["a", a, b], ["b", b, a]];
-    const scoutingTag = (label, entity) => `${label} de ${teamName(entity.team)}`;
+    const matchupTag = (label, entity) => `${label} de ${teamName(entity.team)}`;
     const balanceA = number(a.benchmarks?.metrics?.xg_difference?.percentile);
     const balanceB = number(b.benchmarks?.metrics?.xg_difference?.percentile);
     if (balanceA !== null && balanceB !== null && Math.abs(balanceA - balanceB) >= 15) {
@@ -7677,9 +8011,9 @@
         strength: 200 + Math.abs(balanceA - balanceB),
         insight: {
           side: balanceA > balanceB ? "a" : "b",
-          tag: scoutingTag("Força", leader),
+          tag: matchupTag("Força", leader),
           title: "Vantagem estrutural da campanha",
-          text: `Força: saldo de xG superior (${formatValue(leader.team?.xg_difference)} contra ${formatValue(trailer.team?.xg_difference)}). Leitura de scouting: ${teamName(leader.team)} vem criando e cedendo em patamar melhor.`,
+          text: `Força: saldo de xG superior (${formatValue(leader.team?.xg_difference)} contra ${formatValue(trailer.team?.xg_difference)}). Leitura: ${teamName(leader.team)} vem criando e cedendo em patamar melhor.`,
         },
       });
     }
@@ -7691,17 +8025,17 @@
       const selfName = teamName(self.team), otherName = teamName(other.team);
       const consider = (key, strength, insight) => candidates.push({ key, strength, insight: { side, ...insight } });
       if (s("xg_per_game") !== null && s("xg_per_game") >= 60 && o("xga_per_game") !== null && o("xga_per_game") <= 40) consider("attack_vs_defense", s("xg_per_game") + (100 - o("xga_per_game")), {
-        tag: scoutingTag("Força", self),
+        tag: matchupTag("Força", self),
         title: `Fragilidade explorável de ${otherName}`,
         text: `Força: ${selfName} cria ${formatValue(sv("xg_per_game"))} xG por jogo. Fragilidade explorável: ${otherName} cede ${formatValue(ov("xga_per_game"))} xG por jogo. Caminho: acelerar ataques na área.`,
       });
       if (s("average_possession") !== null && s("average_possession") >= 60 && (s("pass_accuracy") === null || s("pass_accuracy") >= 50) && o("recoveries_per_game") !== null && o("recoveries_per_game") <= 45) consider("control", s("average_possession") + (100 - o("recoveries_per_game")), {
-        tag: scoutingTag("Força", self),
+        tag: matchupTag("Força", self),
         title: `Fragilidade de ${otherName} sem a bola`,
         text: `Força: posse média de ${formatValue(sv("average_possession"))}%. Fragilidade: ${otherName} recupera pouco (${formatValue(ov("recoveries_per_game"))} por jogo). Caminho: alongar posses e cansar a pressão.`,
       });
       if (s("recoveries_per_game") !== null && s("recoveries_per_game") >= 60 && o("pass_accuracy") !== null && o("pass_accuracy") <= 40) consider("press", s("recoveries_per_game") + (100 - o("pass_accuracy")), {
-        tag: scoutingTag("Força", self),
+        tag: matchupTag("Força", self),
         title: `Fragilidade explorável na saída de ${otherName}`,
         text: `Força: ${selfName} recupera ${formatValue(sv("recoveries_per_game"))} bolas por jogo. Fragilidade: ${otherName} troca passes com ${formatValue(ov("pass_accuracy"))}% de precisão. Caminho: pressão alta.`,
       });
@@ -7711,9 +8045,9 @@
         text: `Força de ${otherName}: ${formatValue(ov("shots_per_game"))} finalizações por jogo. Força de ${selfName}: só ${formatValue(sv("shots_against_per_game"))} finalizações sofridas por jogo. O duelo passa por quem impõe o ritmo.`,
       });
       if (s("goals_minus_xg") !== null && s("goals_minus_xg") >= 70) consider("efficiency", s("goals_minus_xg"), {
-        tag: scoutingTag("Força", self),
+        tag: matchupTag("Força", self),
         title: `${selfName} converte acima do esperado`,
-        text: `Força: ${formatValue(sv("goals_minus_xg"))} gols acima do xG. Ponto de scouting: em jogo truncado, a eficiência pode pesar mais que o volume.`,
+        text: `Força: ${formatValue(sv("goals_minus_xg"))} gols acima do xG. Ponto de atenção: em jogo truncado, a eficiência pode pesar mais que o volume.`,
         tone: "warning",
       });
     }
@@ -7732,7 +8066,9 @@
         text: `Sem uma fragilidade explorável evidente, o confronto tende aos detalhes. Estes são os eixos em que as campanhas mais divergem.`,
         evidence: top.map(item => compareAxisChip(RADAR_LABELS[item.axis] || item.axis, item.a, item.b)),
       });
-      else insights.push({
+      // "Espelhadas" só vale com eixos suficientes em comum e nenhum deles divergindo: sem eixos comparáveis
+      // (edições StatsBomb sem radar do confronto) não há base para afirmar semelhança.
+      else if (shared.length >= 3) insights.push({
         tag: "Ponto de equilíbrio",
         title: "Campanhas espelhadas",
         text: `${teamName(a.team)} e ${teamName(b.team)} chegam próximos em ataque, defesa e controle. Bola parada, eficiência pontual e episódios individuais tendem a decidir.`,
@@ -7892,7 +8228,7 @@
   function compareResultView(kind, a, b) {
     if (!a?.available || !b?.available) return emptyState("Comparação indisponível", "Não foi possível carregar os dois perfis neste recorte.");
     const insights = kind === "player" ? playerMatchupInsights(a, b) : teamMatchupInsights(a, b);
-    const insightsTitle = kind === "player" ? "Onde cada um leva a melhor" : "Scouting do confronto";
+    const insightsTitle = kind === "player" ? "Onde cada um leva a melhor" : "Leitura do confronto";
     const insightsSubtitle = kind === "player"
       ? "Leitura dos eixos comparativos dos dois jogadores neste recorte da Copa."
       : "Forças, fragilidades exploráveis e pontos de equilíbrio a partir das métricas da campanha.";
@@ -7916,7 +8252,7 @@
     const pickers = { a: buildPicker("a"), b: buildPicker("b") };
     const pickersRow = node("div", { class: "compare-pickers" }, [pickers.a.panel, pickers.b.panel]);
     const swapBar = node("div", { class: "compare-swap-bar", hidden: true }, [
-      node("button", { type: "button", class: "action-link", text: "Trocar jogadores/seleções", onclick: () => { pickersRow.hidden = false; swapBar.hidden = true; pickersRow.scrollIntoView({ behavior: "smooth", block: "start" }); } }),
+      node("button", { type: "button", class: "action-link", text: "Trocar jogadores/seleções", onclick: () => { pickersRow.hidden = false; swapBar.hidden = true; pickersRow.scrollIntoView({ behavior: scrollBehavior(), block: "start" }); } }),
     ]);
 
     function entityList() {
@@ -8003,11 +8339,14 @@
       payloads.a = null; payloads.b = null;
       drawOutput();
       if (!slots.a || !slots.b) return;
-      const fetchOne = id => kind === "team"
-        ? getJSON(`/editions/${state.year}/teams/${encodeURIComponent(id)}`)
-        : getJSON(`/editions/${state.year}/players/${encodeURIComponent(id)}?scope=all`);
+      const fetchOne = row => {
+        const id = kind === "team" ? apiEntityId(row, "team_internal_id", "team_id") : apiEntityId(row, "player_internal_id", "player_id");
+        return kind === "team"
+          ? getJSON(`/editions/${state.year}/teams/${encodeURIComponent(id)}`)
+          : getJSON(`/editions/${state.year}/players/${encodeURIComponent(id)}?scope=all`);
+      };
       try {
-        const [resultA, resultB] = await Promise.all([fetchOne(entityId(slots.a)), fetchOne(entityId(slots.b))]);
+        const [resultA, resultB] = await Promise.all([fetchOne(slots.a), fetchOne(slots.b)]);
         if (current !== token) return;
         payloads.a = resultA; payloads.b = resultB;
         drawOutput();
@@ -8079,8 +8418,15 @@
   function teamShotExperience(data, metric) {
     const shots = data.shot_map || [];
     const color = teamColor(data.team?.team_name || shots[0]?.team_name);
+    // Two sources on one screen: the strip is the team's tally, the map counts the shots that carry coordinates. When they
+    // disagree (Argentina 2026: 19 × 18 gols, 14,69 × 15,45 xG) the screen says why instead of showing two truths.
+    const mapGoals = shots.filter(shot => shot.is_goal).length;
+    const mapXg = shots.reduce((total, shot) => total + (number(shot.xg ?? shot.statsbomb_xg) || 0), 0);
+    const tallyGoals = number(data.team?.goals_for), tallyXg = number(data.team?.xg);
+    const differs = shots.length > 0 && ((tallyGoals !== null && tallyGoals !== mapGoals) || (tallyXg !== null && Math.abs(tallyXg - mapXg) > 0.05));
     return node("div", { class: "profile-shot-experience team-shot-experience" }, [
       profileSummaryLine([metric("shots", "Finalizações"), metric("goals_for", "Gols"), metric("xg", "xG"), metric("conversion", "Conversão", "%")]),
+      differs ? node("p", { class: "comparison-note", text: `Gols e xG acima são o total da campanha da seleção; o mapa abaixo soma as ${formatValue(shots.length)} finalizações com posição registrada (${formatValue(mapGoals)} gols, ${formatValue(mapXg)} xG), então pequenas diferenças são esperadas.` }) : null,
       node("section", { class: "profile-shot-map-section" }, [node("h3", { text: "Mapa de finalizações" }), playerShotMapPanel(shots, { color })]),
       node("div", { class: "player-distribution-grid" }, [playerShotMinuteChart(shots, data.shot_benchmark?.minute_bins), playerShotQualityChart(shots)]),
       node("div", { class: "player-distribution-grid" }, [
@@ -8249,7 +8595,7 @@
     fragment.append(pageHead("Créditos", "Sobre", "O que é este projeto, de onde vêm os dados e como interpretá-los."));
 
     fragment.append(section("Sobre o projeto", null, node("div", {}, [
-      node("p", { text: "World Cup Analytics é uma leitura editorial e analítica da Copa do Mundo 2026. O produto reúne estatísticas, visualizações, rankings e perfis de partidas, seleções e jogadores — com o objetivo de explicar o torneio, não apenas exibir números." }),
+      node("p", { text: "World Cup Analytics é uma leitura editorial e analítica das Copas do Mundo — as edições masculinas de 2018, 2022 e 2026 e as femininas de 2019 e 2023. O produto reúne estatísticas, visualizações, rankings e perfis de partidas, seleções e jogadores — com o objetivo de explicar cada torneio, não apenas exibir números." }),
       node("p", { class: "about-disclaimer", text: "Este projeto não é afiliado, endossado ou mantido pela FIFA. Os nomes de seleções e da competição são usados apenas como referência editorial." }),
     ])));
 
@@ -8337,7 +8683,7 @@
       const competition = editionCompetitionLabel(edition);
       const women = competition && /feminina/i.test(competition);
       return node("li", {}, [
-        node("a", { href: `/${year}`, text: women ? `${year} · Copa Feminina` : year }),
+        node("a", { href: `/${year}`, text: `${year} · ${women ? "Copa Feminina" : "Copa Masculina"}` }),
       ]);
     });
     const card = node("section", { class: "state-card edition-unavailable", role: "status", "aria-labelledby": "edition-unavailable-title" }, [
@@ -8422,7 +8768,12 @@
       if (state.page === "history") renderHistory(data);
       else if (state.detailId) renderDetail(data, state.page);
       else renderStandard(data, state.page);
-      document.title = `${state.page === "history" ? "Histórico" : menuLabels[state.page] || label(state.page)} · World Cup Analytics`;
+      // Edition and entity in the title: a history full of "Partidas · World Cup Analytics" cannot tell two games apart.
+      let pageTitle = state.page === "history" ? "Histórico" : menuLabels[state.page] || label(state.page);
+      if (state.detailId && state.page === "matches" && data?.match?.home_team) {
+        pageTitle = `${displayTeamName(data.match.home_team)} x ${displayTeamName(data.match.away_team)}`;
+      }
+      document.title = `${pageTitle}${state.page === "history" ? "" : ` · ${state.year}`} · World Cup Analytics`;
       requestAnimationFrame(scrollToInternalAnchor);
     } catch (error) {
       renderError(error);
@@ -8454,10 +8805,23 @@
     els.select.focus();
   });
 
+  // Arrowing through the closed <select> fires `change` on EVERY key, and each one used to load a whole edition (the
+  // 2026 payloads are ~16 MB; WCAG 3.2.2). Keyboard-driven changes wait until the user stops; a mouse/touch pick
+  // or Enter still goes straight away.
+  let lastEditionKeyAt = 0, editionChangeTimer = null;
+  els.select.addEventListener("keydown", event => {
+    if (/^(Arrow|Home$|End$|Page)/.test(event.key)) lastEditionKeyAt = Date.now();
+  });
   els.select.addEventListener("change", event => {
-    const available = editionMenus(state.editions.find(item => editionYear(item) === event.target.value) || {});
-    const page = available.some(menu => menu.id === state.page) ? state.page : DEFAULT_PAGE;
-    goTo(event.target.value, page);
+    const year = event.target.value;
+    const go = () => {
+      const available = editionMenus(state.editions.find(item => editionYear(item) === year) || {});
+      const page = available.some(menu => menu.id === state.page) ? state.page : DEFAULT_PAGE;
+      goTo(year, page);
+    };
+    clearTimeout(editionChangeTimer);
+    if (Date.now() - lastEditionKeyAt < 200) editionChangeTimer = setTimeout(go, 700);
+    else go();
   });
   els.menuButton.addEventListener("click", () => {
     const open = !els.nav.classList.contains("is-open");

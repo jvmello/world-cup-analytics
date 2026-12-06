@@ -948,7 +948,11 @@ def build_match_shot_rows(edition_year: int, shots: pd.DataFrame) -> list[dict[s
     return rows
 
 
-_MATCH_EVENT_TYPES = ("Pass", "Carry", "Pressure", "Ball Recovery", "Duel", "Interception", "Block", "Clearance")
+# "Own Goal Against" is not an action: it rides along only so the match hero can list own goals next to the
+# score (webapp strips it from the action feed). Shots already have gold.match_shots, but an own goal is no shot.
+_MATCH_EVENT_TYPES = (
+    "Pass", "Carry", "Pressure", "Ball Recovery", "Duel", "Interception", "Block", "Clearance", "Own Goal Against",
+)
 
 
 def build_match_event_rows(edition_year: int, events: pd.DataFrame) -> list[dict[str, Any]]:

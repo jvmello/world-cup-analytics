@@ -625,7 +625,7 @@ code {{ color:#10ce8e; }}
                         )
 
                 @app.get("/{full_path:path}", include_in_schema=False)
-                def spa_fallback(full_path: str) -> FileResponse:
+                def spa_fallback(full_path: str, request: Request) -> Response:
                     first_segment = full_path.strip("/").split("/", 1)[0]
                     if first_segment in ("history", "about"):
                         return spa_index()
@@ -640,9 +640,39 @@ code {{ color:#10ce8e; }}
                             status_code=404,
                             headers={"Cache-Control": "no-store"},
                         )
+                    # A visitor who typed a wrong address gets a page in Portuguese with a way out; API clients and
+                    # crawlers asking for anything else keep the plain JSON 404.
+                    if first_segment != "api" and "text/html" in request.headers.get("accept", ""):
+                        return HTMLResponse(_NOT_FOUND_PAGE, status_code=404, headers={"Cache-Control": "no-store"})
                     raise HTTPException(status_code=404, detail="Not Found")
 
     return app
 
+
+_NOT_FOUND_PAGE = """<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Página não encontrada · worldcup.dev</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #000; color: #f5f5f5;
+           font-family: system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center; padding: 24px; }
+    h1 { font-size: clamp(1.6rem, 5vw, 2.4rem); margin: 0 0 12px; }
+    p { margin: 0 0 24px; color: #b5b5b5; }
+    a { color: #fff; background: #2a2a2a; padding: 12px 20px; border-radius: 999px; text-decoration: none; font-weight: 600; }
+    a:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Página não encontrada</h1>
+    <p>O endereço que você abriu não existe. Volte ao início para navegar pelas Copas do Mundo.</p>
+    <a href="/">Voltar ao início</a>
+  </main>
+</body>
+</html>
+"""
 
 app = create_app()

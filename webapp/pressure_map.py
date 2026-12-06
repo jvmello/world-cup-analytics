@@ -32,13 +32,14 @@ def render_pressure_map_png(home_team: str | None, away_team: str | None, pressu
     "high x" already means "pressing high up the pitch" on each team's own
     panel (same reasoning the retired SVG version documented)."""
     pitch = Pitch(pitch_type="statsbomb", pitch_color=_BG, line_color=_LINE, line_zorder=2)
-    fig, axes = plt.subplots(1, 2, figsize=(12, 5.2), facecolor=_BG)
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.2), facecolor=_BG)
     for team, cmap, ax in ((home_team, _HOME_CMAP, axes[0]), (away_team, _AWAY_CMAP, axes[1])):
         pitch.draw(ax=ax)
         ax.set_facecolor(_BG)
         team_points = [p for p in pressures if p.get("team_name") == team]
-        title = f"{team or 'Time não informado'} · {len(team_points)} pressões"
-        ax.set_title(title, color=_INK, fontsize=13, pad=14, fontweight="bold")
+        # No title inside the image: the team name (translated to pt-BR) and the pressure count are HTML captions in
+        # the page (webapp/static/app.js `pressureMapImage`) — the PNG used to print the raw English name, and its
+        # text shrank to ~4 px on phones.
         if len(team_points) >= 2:
             pitch.kdeplot(
                 [p["x"] for p in team_points],

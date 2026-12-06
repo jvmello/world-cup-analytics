@@ -74,10 +74,14 @@ cd ~/projects/jvmello-infra
 for y in 2022 2018 2019 2023; do
   docker compose run --rm worldcup-pipeline python -m statsbomb.serving --year $y
 done
-# 2026: recomendado (payload /players cai de 73 MB para ~16 MB; NaN deixa de virar texto). ~12 min local.
+# 2026: OBRIGATÓRIO desde 2026-12-05 (antes era "recomendado"). Além de o payload /players cair de 73 MB para ~16 MB e
+# o NaN deixar de virar texto, o jogo de 3º lugar (2026-103) só deixa de aparecer como "Fase de grupos" depois deste
+# rebuild (o provedor não manda stage_name nele; a correção está em webapp/thestatsapi_service.py::_fallback_stage). ~12 min.
 # Rode dentro de tmux/screen: não interrompa no meio.
 docker compose run --rm worldcup-pipeline python -m thestatsapi.serving
 ```
+O `statsbomb.serving --year N` acima também é obrigatório para os **gols contra** (agora gravados em `gold.match_events` como
+`Own Goal Against`; sem o rebuild o hero das edições StatsBomb continua listando só os gols de chute, como antes).
 Cada linha de saída deve trazer `without_match_key=0`. Espere crescimento de ~300 MB no Postgres (`match_events`
 das 4 edições ≈ 580 mil linhas) e nos dumps diários.
 
@@ -87,6 +91,8 @@ das 4 edições ≈ 580 mil linhas) e nos dumps diários.
 Q() { docker compose exec -T worldcup-db psql -U "$WORLDCUP_DB_USER" -d "$WORLDCUP_DB_NAME" -At -F ' | ' -c "$1"; }
 # partidas por edição: 2018=64, 2019=52, 2022=64, 2023=64, 2026=104 — e nenhuma sem match_key
 Q "select edition_year, count(*), count(*) filter (where match_key is null) from gold.matches where edition_year in (2018,2019,2022,2023,2026) group by 1 order by 1;"
+# gols contra gravados no gold (2018 deve ter ao menos 12 jogos afetados; 0 = rebuild não rodou)
+Q "select edition_year, count(*) from gold.match_events where event_type='Own Goal Against' and edition_year in (2018,2019,2022,2023) group by 1 order by 1;"
 # disputas de pênaltis: 2018=4, 2019=1, 2022=5, 2023=3
 Q "select edition_year, count(*) from gold.matches where decided_by='penalties' and edition_year in (2018,2019,2022,2023) group by 1 order by 1;"
 # nenhum 'NaN' em texto e nenhum minuto absurdo
@@ -98,6 +104,8 @@ curl -s https://worldcup.jvmello.dev/api/editions | python3 -m json.tool | grep 
 curl -s -o /dev/null -w '%{http_code}\n' https://worldcup.jvmello.dev/1990                  # 404 (página "Edição não disponível")
 curl -s -o /dev/null -w '%{http_code} %{size_download}\n' -H 'Accept-Encoding: gzip' https://worldcup.jvmello.dev/api/editions/2022/matches/2022-64
 ```
+Perfil de jogador (colisão de IDs, corrigida em 2026-12-05): `/2022/profile?type=player&id=2664` deve abrir **Mbappé** no corpo da página
+(não Bremer); `/2026/matches/2026-103` deve dizer "Disputa de 3º lugar".
 No navegador (hard reload): a final de 2022 mostra "Argentina venceu nos pênaltis por 4–2" e 6 gols; 2019 → Competição →
 "Melhores terceiros" (4 de 6); `/2018` com o visual azul/vermelho/dourado; Jogadores → campinho de posições.
 
@@ -116,7 +124,7 @@ crontab /tmp/crontab.bak
 
 ## Pontos de atenção (já conhecidos)
 
-* **Logo StatsBomb (licença, cláusula 1.4):** baixe o logo oficial no Media Pack (https://statsbomb.com/media-pack/) e salve como `webapp/static/statsbomb-logo.png` (ou `.svg`/`.jpg`) ANTES do deploy — o app só o exibe se o arquivo existir (rodapé das edições StatsBomb e `/about`). Sem o arquivo, só o crédito em texto.
+* **Logo StatsBomb (licença, cláusula 1.4):** o logo oficial já está versionado em `webapp/static/statsbomb-logo.png` (rodapé das edições StatsBomb e `/about`); o `git pull` do passo 2 já o traz. Confirme após o deploy: `curl -s -o /dev/null -w '%{http_code}\n' https://worldcup.jvmello.dev/static/statsbomb-logo.png` → 200. Nunca substitua por versão redesenhada.
 * **2018:** a numeração dos 16 jogos simultâneos das rodadas finais segue a ordem da StatsBomb (decisão tomada).
 * O primeiro PNG de pressão após subir o container leva ~3–4 s (import do matplotlib); depois fica em cache de memória.
 * `GOLD_SUBSTRATE_TTL_SECONDS` (padrão 60) controla o cache das tabelas pequenas; após um rebuild, até 1 min de defasagem.

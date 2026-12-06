@@ -386,13 +386,13 @@ def calculate_match_impact(row: dict[str, Any], match: dict[str, Any]) -> dict[s
         score -= conceded * 6.0
         reasons = []
         if saves:
-            reasons.append(f"{saves:g} {'defesa' if saves == 1 else 'defesas'}")
+            reasons.append(_counted(saves, "defesa", "defesas"))
         if conceded == 0:
             reasons.append("sem sofrer gol")
         elif conceded:
-            reasons.append(f"{conceded:g} {'gol sofrido' if conceded == 1 else 'gols sofridos'}")
+            reasons.append(_counted(conceded, "gol sofrido", "gols sofridos"))
         if defensive_actions:
-            reasons.append(f"{defensive_actions:g} ações defensivas")
+            reasons.append(_counted(defensive_actions, "ação defensiva", "ações defensivas"))
         return {"score": round(max(0.0, score), 1), "category": "Destaque defensivo", "reasons": reasons[:3]}
 
     goals, assists, xg, xa = value("goals"), value("assists"), value("xg"), value("xa")
@@ -409,14 +409,14 @@ def calculate_match_impact(row: dict[str, Any], match: dict[str, Any]) -> dict[s
         score += duels * 0.4 + value("successful_dribbles") * 0.8
 
     candidates = [
-        (goals > 0, f"{goals:g} {'gol' if goals == 1 else 'gols'}"),
-        (assists > 0, f"{assists:g} {'assistência' if assists == 1 else 'assistências'}"),
-        (xg > 0, f"{xg:g} xG"),
-        (xa > 0, f"{xa:g} xA"),
-        (shots_on_target > 0, f"{shots_on_target:g} no alvo"),
-        (key_passes > 0, f"{key_passes:g} passes para finalização"),
-        (defensive_actions > 0, f"{defensive_actions:g} ações defensivas"),
-        (duels > 0, f"{duels:g} duelos vencidos"),
+        (goals > 0, _counted(goals, "gol", "gols")),
+        (assists > 0, _counted(assists, "assistência", "assistências")),
+        (xg > 0, f"{_pt_decimal(xg)} xG"),
+        (xa > 0, f"{_pt_decimal(xa)} xA"),
+        (shots_on_target > 0, f"{_pt_decimal(shots_on_target)} no alvo"),
+        (key_passes > 0, _counted(key_passes, "passe para finalização", "passes para finalização")),
+        (defensive_actions > 0, _counted(defensive_actions, "ação defensiva", "ações defensivas")),
+        (duels > 0, _counted(duels, "duelo vencido", "duelos vencidos")),
     ]
     reasons = [label for available, label in candidates if available]
     if goals or assists:
@@ -428,6 +428,17 @@ def calculate_match_impact(row: dict[str, Any], match: dict[str, Any]) -> dict[s
     else:
         category = "Destaque da partida"
     return {"score": round(max(0.0, score), 1), "category": category, "reasons": reasons[:3]}
+
+
+def _pt_decimal(value: float, digits: int = 2) -> str:
+    """pt-BR decimal with a comma and no trailing zeros ("0,35", "2", never "0.35")."""
+    text = f"{round(float(value), digits):.{digits}f}".rstrip("0").rstrip(".")
+    return (text or "0").replace(".", ",")
+
+
+def _counted(value: float, singular: str, plural: str) -> str:
+    """"1 ação defensiva" / "3 ações defensivas": agreement for the free-text impact reasons."""
+    return f"{_pt_decimal(value)} {singular if float(value) == 1 else plural}"
 
 
 def impact_display_score(raw: Any) -> float | None:

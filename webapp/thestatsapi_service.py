@@ -1674,6 +1674,24 @@ class TheStatsApiBronzeService:
             return value
         return None
 
+    def _fallback_stage(self, source: dict[str, Any], home: Any, away: Any) -> str:
+        """Stage for a fixture the provider sent WITHOUT `stage_name`.
+
+        The third-place match never gets one (every other knockout round does), and defaulting to
+        "Group Stage" made 2026-103 show up as "Fase de grupos" (hero, calendar, and 73 group matches
+        in the stage distribution). `_knockout_round` already knows how to recognise it (matchday 50 or
+        L<N> placeholders) — reuse it; only fixtures with a group label stay in the group stage."""
+        knockout = self._knockout_round(
+            {
+                "group_name": source.get("group_label"),
+                "stage": None,
+                "matchday": source.get("matchday"),
+                "home_team": self._team_name(home),
+                "away_team": self._team_name(away),
+            }
+        )
+        return knockout or "Group Stage"
+
     def _match_summary(
         self,
         fixture: dict[str, Any],
@@ -1709,7 +1727,7 @@ class TheStatsApiBronzeService:
             "match_id": source.get("id") or source.get("match_id") or fallback_match_id,
             "match_date": source.get("utc_date"),
             "group_name": source.get("group_label"),
-            "stage": source.get("stage_name") or "Group Stage",
+            "stage": source.get("stage_name") or self._fallback_stage(source, home, away),
             "home_team_id": home.get("id") if isinstance(home, dict) else None,
             "away_team_id": away.get("id") if isinstance(away, dict) else None,
             "home_team": self._team_name(home),
@@ -2175,22 +2193,30 @@ class TheStatsApiBronzeService:
 
         shots_values = values("total_shots")
         target_values = values("shots_on_target")
-        if shots_values:
-            team = home if shots_values[0] >= shots_values[1] else away
+        if shots_values and shots_values[0] == shots_values[1]:
+            lines.append(f"As finalizações foram equilibradas: {cls._pt_br_number(shots_values[0])} para cada lado.")
+        elif shots_values:
+            team = home if shots_values[0] > shots_values[1] else away
             value, other = shots_values if team == home else (shots_values[1], shots_values[0])
             subject = "A equipe também" if team == creation_team else team
             detail = f"{subject} finalizou mais: {cls._pt_br_number(value)} a {cls._pt_br_number(other)}"
             if target_values:
                 target, target_other = target_values if team == home else (target_values[1], target_values[0])
-                detail += f", com {cls._pt_br_number(target)} chutes no alvo contra {cls._pt_br_number(target_other)}"
+                if target > target_other:
+                    detail += f", com {cls._pt_br_number(target)} no alvo contra {cls._pt_br_number(target_other)}"
+                elif target < target_other:
+                    # More shots but fewer on target: say so instead of listing numbers that read as a contradiction.
+                    detail += f", embora tenha acertado menos o alvo ({cls._pt_br_number(target)} a {cls._pt_br_number(target_other)})"
+                else:
+                    detail += f", com o mesmo número de finalizações no alvo ({cls._pt_br_number(target)})"
             lines.append(f"{detail}.")
 
         recoveries = values("ball_recoveries")
-        if recoveries:
-            team = home if recoveries[0] >= recoveries[1] else away
+        if recoveries and recoveries[0] != recoveries[1]:
+            team = home if recoveries[0] > recoveries[1] else away
             value, other = recoveries if team == home else (recoveries[1], recoveries[0])
             if team != creation_team:
-                lines.append(f"{team} teve algum respiro sem bola, liderando em recuperações por {cls._pt_br_number(value)} a {cls._pt_br_number(other)}.")
+                lines.append(f"{team} recuperou mais bolas: {cls._pt_br_number(value)} a {cls._pt_br_number(other)}.")
             else:
                 lines.append(f"A equipe também recuperou mais bolas: {cls._pt_br_number(value)} a {cls._pt_br_number(other)}.")
 
@@ -2200,7 +2226,7 @@ class TheStatsApiBronzeService:
         )
         if goals:
             grouped_goals: list[dict[str, Any]] = []
-            for goal in goals[:3]:
+            for goal in goals:
                 player_name = goal.get("player_name")
                 if goal.get("is_own_goal"):
                     player_name = f"{player_name} (contra)"
@@ -2211,17 +2237,18 @@ class TheStatsApiBronzeService:
                 else:
                     grouped_goals.append({"player_name": player_name, "minutes": [minute]})
             def describe_scorer(entry: dict[str, Any]) -> str:
-                minutes_text = " e ".join(f"{minute}'" for minute in entry["minutes"])
-                if len(entry["minutes"]) > 1:
-                    return f"{entry['player_name']}, aos {minutes_text}"
+                minutes = [f"{minute}'" for minute in entry["minutes"]]
+                minutes_text = minutes[0] if len(minutes) == 1 else f"{', '.join(minutes[:-1])} e {minutes[-1]}"
                 return f"{entry['player_name']} aos {minutes_text}"
 
             descriptions = [describe_scorer(entry) for entry in grouped_goals]
             total_goals = sum(len(entry["minutes"]) for entry in grouped_goals)
+            # Every goal is listed (the old cap of 3 dropped goals from 5-goal games): "A, B e C".
+            scorers = descriptions[0] if len(descriptions) == 1 else f"{', '.join(descriptions[:-1])} e {descriptions[-1]}"
             if total_goals == 1:
-                lines.append(f"O gol da partida foi marcado por {descriptions[0]}.")
+                lines.append(f"O gol da partida foi marcado por {scorers}.")
             else:
-                lines.append(f"Os gols foram marcados por {' e '.join(descriptions)}.")
+                lines.append(f"Os gols foram marcados por {scorers}.")
         top_shot = max(
             (shot for shot in shots if not shot.get("is_own_goal")),
             key=lambda shot: float(shot.get("xg") or 0),

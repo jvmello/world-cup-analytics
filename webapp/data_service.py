@@ -622,9 +622,12 @@ class DataService:
                 winner_name = match.get("winner_name")
                 if not winner_name and pd.notna(home_score) and pd.notna(away_score) and home_score != away_score:
                     winner_name = match.get("home_team") if home_score > away_score else match.get("away_team")
+                match_key = match.get("match_key")
                 round_matches.append(
                     {
                         "match_id": match.get("match_id"),
+                        # public id: without it the Home bracket linked to /2022/matches/<raw provider id>
+                        "match_key": match_key if match_key is not None and pd.notna(match_key) else None,
                         "stage": stage_name,
                         "stage_label": stage_label,
                         "home": {"defined": True, "team_name": match.get("home_team")},
@@ -1703,6 +1706,13 @@ class DataService:
         # the only gold table with real per-event granularity (StatsBomb
         # parity redesign, phase C).
         action_events = self._generic_action_events(year, match_id)
+        # Own goals are not shots: StatsBomb logs them as "Own Goal Against" (the player who scored it, on the
+        # team that conceded). Keep them out of the action feed and merge them into the goal list, credited to
+        # the opponent — otherwise 30 matches showed a score that disagreed with the goals listed under it.
+        own_goal_events = [event for event in action_events if event.get("event_type") == "Own Goal Against"]
+        if own_goal_events:
+            action_events = [event for event in action_events if event.get("event_type") != "Own Goal Against"]
+            match["goals"] = self._merge_own_goals(match, shot_map, own_goal_events)
 
         stats_comparison = self._generic_stats_comparison(match, mine, shot_map, action_events)
         comparison_bars = self.thestatsapi._comparison_bars(match, stats_comparison)
@@ -1759,6 +1769,41 @@ class DataService:
             "top_impacts": top_impacts,
             "notice": None,
         }
+
+    @staticmethod
+    def _merge_own_goals(
+        match: dict[str, Any], shot_map: list[dict[str, Any]], own_goal_events: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """`match["goals"]` (open-play/penalty goals from the shot map) + own goals, in match order.
+
+        The own goal counts for the OPPONENT of the player's team (`team_name` there is the team that conceded)
+        and is flagged `is_own_goal` so the UI writes "(contra)" and gives no xG."""
+        home, away = match.get("home_team"), match.get("away_team")
+        goals: list[tuple[tuple[float, float], dict[str, Any]]] = []
+        for shot in shot_map:
+            if not shot.get("is_goal"):
+                continue
+            order = (number(shot.get("period")) or 0, number(shot.get("minute")) or 0)
+            goals.append((order, {
+                **dict(zip(("minute", "extra_time", "minute_label"), statsbomb_minute_parts(shot.get("minute"), shot.get("period")))),
+                "team_name": shot.get("team_name"),
+                "player_name": shot.get("player_name"),
+                "xg": shot.get("statsbomb_xg"),
+                "is_own_goal": False,
+            }))
+        for event in own_goal_events:
+            conceding = event.get("team_name")
+            beneficiary = away if conceding == home else home
+            order = (number(event.get("period")) or 0, number(event.get("minute")) or 0)
+            goals.append((order, {
+                **dict(zip(("minute", "extra_time", "minute_label"), statsbomb_minute_parts(event.get("minute"), event.get("period")))),
+                "team_name": beneficiary,
+                "player_name": event.get("player_name"),
+                "xg": None,
+                "is_own_goal": True,
+            }))
+        goals.sort(key=lambda item: item[0])
+        return [goal for _, goal in goals]
 
     _RADAR_RATE_METRICS = {"pass_accuracy", "pressured_pass_accuracy", "long_pass_accuracy", "save_percentage", "xg_per_shot"}
     _RADAR_METRIC_NAMES = {
@@ -1844,9 +1889,10 @@ class DataService:
                 key=lambda item: item[1],
                 reverse=True,
             )[:2]
+            score_text = f"{player['profile_score']:.1f}".replace(".", ",")  # pt-BR decimal comma
             reason = (
-                f"Influência {player['profile_score']:.1f}, com destaque em " + " e ".join(name for name, _ in top_dimensions)
-                if top_dimensions else f"Influência {player['profile_score']:.1f}."
+                f"Influência {score_text}, com destaque em " + " e ".join(name for name, _ in top_dimensions)
+                if top_dimensions else f"Influência {score_text}."
             )
             results.append({
                 "player_id": player.get("player_id"),
