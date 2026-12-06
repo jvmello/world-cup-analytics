@@ -4,16 +4,23 @@ import asyncio
 import os
 import re
 import secrets
+import threading
 import time
+from collections import OrderedDict
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Callable
 
-# ADMIN DISABLED: Body, Depends and Header were only used by the /api/admin/* routes.
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+# ADMIN DISABLED: Body was only used by the old /api/admin/* routes (still off).
+# Header is used by the identity-review surface below (its own, much smaller,
+# separately-flagged admin-style surface — see ENABLE_IDENTITY_REVIEW).
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__
@@ -30,15 +37,32 @@ from .request_metrics import RequestMetricsRepository
 from .data_service import DataService
 
 ADMIN_STATIC_ASSETS = {"admin.html", "admin.js", "admin.css"}
+IDENTITY_REVIEW_STATIC_ASSETS = {"identity-review.html", "identity-review.js", "identity-review.css"}
+
+
+class IdentityLinkDecision(BaseModel):
+    # Must live at module level, not nested inside create_app: main.py has
+    # `from __future__ import annotations` (PEP 563), so FastAPI resolves this
+    # annotation via typing.get_type_hints(...) against the function's
+    # __globals__ — a class defined inside create_app's body isn't visible
+    # there, and FastAPI silently falls back to treating the parameter as a
+    # query param instead of a request body.
+    decision: str
 
 
 class NoCacheStaticFiles(StaticFiles):
+    def __init__(self, *args: Any, blocked_assets: frozenset[str] = frozenset(), **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._blocked_assets = blocked_assets
+
     async def get_response(self, path: str, scope: dict[str, Any]):  # type: ignore[override]
-        # ADMIN DISABLED: the panel assets are not served while the admin area is off.
-        if Path(path).name in ADMIN_STATIC_ASSETS:
+        if Path(path).name in self._blocked_assets:
             raise HTTPException(status_code=404, detail="Not Found")
         response = await super().get_response(path, scope)
-        response.headers["Cache-Control"] = "no-store"
+        # "no-cache", not "no-store": the browser may keep the file but must revalidate (StaticFiles sends
+        # ETag/Last-Modified), so a deploy is picked up immediately AND an unchanged app.js/styles.css
+        # (~720 KB together) costs a 304 instead of a full download on every page load.
+        response.headers["Cache-Control"] = "no-cache"
         return response
 
 
@@ -49,6 +73,9 @@ def create_app(
     admin_enabled: bool | None = None,
     admin_api_key: str | None = None,
     admin_db_path: Path | str | None = None,
+    identity_review_enabled: bool | None = None,
+    gold_payload_repository: Any | None = None,
+    homologated_editions: Iterable[int] | None = None,
 ) -> FastAPI:
     # API docs are off by default (production); to explore the API locally, start
     # with EXPOSE_API_DOCS=true. Note: the real parameter is docs_url — passing
@@ -76,7 +103,15 @@ def create_app(
         allow_methods=["GET", "OPTIONS"],
         allow_headers=["Content-Type"],
     )
-    service = DataService(data_root, admin_db_path=admin_db_path)
+    # The match detail of a StatsBomb edition is ~1.9 MB of JSON (168 KB gzipped) and /2026/players is tens of
+    # MB: compress everything above 1 KB. Outermost on purpose (added last), so it sees the final body.
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+    service = DataService(
+        data_root,
+        admin_db_path=admin_db_path,
+        gold_payload_repository=gold_payload_repository,
+        homologated_editions=homologated_editions,
+    )
     metrics_repo = RequestMetricsRepository()
 
     def _record_metrics(method: str, path_template: str, status_code: int, duration_ms: float) -> None:
@@ -104,12 +139,11 @@ def create_app(
                 )
             )
         return response
-    # ADMIN DISABLED FOR NOW: regardless of ENABLE_ADMIN_TOOLS/admin_enabled, no admin
-    # route is registered. The signature parameters are kept so existing callers don't
-    # break.
-    del admin_enabled, admin_api_key
+    # ADMIN DISABLED FOR NOW: regardless of ENABLE_ADMIN_TOOLS/admin_enabled, no route
+    # from the OLD admin panel (player/team override CRUD) is registered. The signature
+    # parameter is kept so existing callers don't break.
+    del admin_enabled
     # enabled = admin_enabled if admin_enabled is not None else os.getenv("ENABLE_ADMIN_TOOLS", "false").strip().lower() in {"1", "true", "yes", "on"}
-    # configured_key = admin_api_key if admin_api_key is not None else os.getenv("ADMIN_API_KEY", "").strip()
     # admin = AdminService(service, service.curation)
     #
     # def require_admin_enabled() -> None:
@@ -133,6 +167,58 @@ def create_app(
     #
     # def admin_validation(error: CurationValidationError) -> HTTPException:
     #     return HTTPException(status_code=422, detail=str(error))
+
+    # Identity review: a small, separately-flagged surface — NOT a re-enable of the
+    # old admin panel above, which stays fully disabled. Reviews candidate cross-source
+    # player links (e.g. Messi's StatsBomb id <-> TheStatsAPI id) generated by
+    # src/identity_matching.py into core.player_identity_links; only a link a human
+    # confirms here ever becomes visible via other_editions_for_player. Reuses the same
+    # X-Admin-Key mechanism as the old panel (ADMIN_API_KEY), gated by its own flag so
+    # turning this on never re-exposes the player/team override CRUD above.
+    identity_review_flag = (
+        identity_review_enabled
+        if identity_review_enabled is not None
+        else os.getenv("ENABLE_IDENTITY_REVIEW", "false").strip().lower() in {"1", "true", "yes", "on"}
+    )
+    identity_review_key = admin_api_key if admin_api_key is not None else os.getenv("ADMIN_API_KEY", "").strip()
+
+    def require_identity_review(x_admin_key: str | None = Header(default=None)) -> None:
+        if not identity_review_flag:
+            raise HTTPException(status_code=404, detail="Not Found")
+        if identity_review_key and (
+            not x_admin_key or not secrets.compare_digest(x_admin_key, identity_review_key)
+        ):
+            raise HTTPException(status_code=401, detail="Chave administrativa inválida.")
+
+    def identity_review_actor(x_admin_actor: str | None = Header(default=None)) -> str:
+        return (x_admin_actor or "local-admin").strip()[:100] or "local-admin"
+
+    @app.get(
+        "/api/admin/identity-links",
+        dependencies=[Depends(require_identity_review)],
+        include_in_schema=False,
+    )
+    def list_identity_links(status: str = "pending") -> Any:
+        if status not in {"pending", "confirmed", "rejected"}:
+            raise HTTPException(status_code=422, detail="status inválido.")
+        return {"items": service.gold_payloads.list_identity_link_candidates(status=status)}
+
+    @app.put(
+        "/api/admin/identity-links/{link_id}",
+        dependencies=[Depends(require_identity_review)],
+        include_in_schema=False,
+    )
+    def review_identity_link(
+        link_id: int,
+        body: IdentityLinkDecision,
+        actor: str = Depends(identity_review_actor),
+    ) -> Any:
+        if body.decision not in {"confirmed", "rejected"}:
+            raise HTTPException(status_code=422, detail="decision deve ser 'confirmed' ou 'rejected'.")
+        updated = service.gold_payloads.decide_identity_link(link_id, body.decision, reviewed_by=actor)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Vínculo não encontrado.")
+        return updated
 
     # Entity ids end up in filesystem paths on the bronze fallback
     # (data/bronze/.../match_id=<id>), so the format is validated before any use:
@@ -205,6 +291,13 @@ def create_app(
             parsed[id_field] = identity.get("internal_id")
             if identity.get("match_key"):
                 parsed["match_key"] = identity["match_key"]
+            # This fast path returns gold.api_payloads' pre-built JSON directly,
+            # bypassing DataService.player_detail() (and its own other_editions
+            # enrichment) entirely — inject it here too, using the same
+            # internal_id already resolved above, so 2026's own player pages
+            # get "other editions" links exactly like every other edition does.
+            if entity_type == "player" and endpoint == "player_detail":
+                parsed["other_editions"] = service.other_editions_for_player(year, raw_id)
         return Response(content=json.dumps(parsed), media_type="application/json")
 
     def edition_route(
@@ -223,7 +316,19 @@ def create_app(
         return endpoint
 
     app.get("/api/health")(lambda: {"status": "ok", "default_year": DEFAULT_EDITION, "version": __version__})
-    app.get("/api/editions")(service.catalog)
+    def editions_catalog() -> dict[str, Any]:
+        # `assets.statsbomb_logo`: URL of the official StatsBomb logo IF the file was dropped into
+        # webapp/static/ (statsbomb-logo.svg, .png or .jpg). The licence (clause 1.4) requires the logo next to
+        # StatsBomb data; the file itself comes from StatsBomb's Media Pack and is not generated here.
+        logo = None
+        if static_dir is not None:
+            for extension in ("svg", "png", "jpg", "jpeg"):
+                if (Path(static_dir) / f"statsbomb-logo.{extension}").is_file():
+                    logo = f"/static/statsbomb-logo.{extension}"
+                    break
+        return {**service.catalog(), "assets": {"statsbomb_logo": logo}}
+
+    app.get("/api/editions")(editions_catalog)
     app.get("/api/editions/{year}/overview")(edition_route(service.overview, gold_endpoint="overview"))
     app.get("/api/editions/{year}/competition")(edition_route(service.competition, gold_endpoint="competition"))
 
@@ -276,9 +381,41 @@ def create_app(
             return raw
         return service.match_detail(year, raw_match_id)
 
+    # Rendering the pressure map (matplotlib + KDE) takes seconds and the result only changes on a gold
+    # rebuild, so keep the most recent images in memory (small LRU: ~270 KB each).
+    pressure_png_cache: "OrderedDict[tuple[int, str], bytes]" = OrderedDict()
+    pressure_png_lock = threading.Lock()
+    PRESSURE_PNG_CACHE_SIZE = 48
+
+    def pressure_map_png(year: int, match_id: str) -> Response:
+        # StatsBomb-only (gold.match_events has no 2026 counterpart, see
+        # src/thestatsapi/serving.py) — matplotlib/mplsoccer image generated
+        # on request, not cached/stored (StatsBomb parity redesign, phase E5).
+        require_year(year)
+        require_safe_id(match_id)
+        raw_match_id = service.gold_payloads.resolve_match_ref(year, match_id) or match_id
+        cache_key = (year, str(raw_match_id))
+        with pressure_png_lock:
+            png = pressure_png_cache.get(cache_key)
+            if png is not None:
+                pressure_png_cache.move_to_end(cache_key)
+        if png is None:
+            data = service.pressure_events(year, raw_match_id)
+            if data is None:
+                raise HTTPException(status_code=404, detail="Not Found")
+            from .pressure_map import render_pressure_map_png
+
+            png = render_pressure_map_png(data.get("home_team"), data.get("away_team"), data.get("pressures") or [])
+            with pressure_png_lock:
+                pressure_png_cache[cache_key] = png
+                while len(pressure_png_cache) > PRESSURE_PNG_CACHE_SIZE:
+                    pressure_png_cache.popitem(last=False)
+        return Response(content=png, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
     app.get("/api/editions/{year}/teams/{team_id}")(team_detail)
     app.get("/api/editions/{year}/players/{player_id}")(player_detail)
     app.get("/api/editions/{year}/matches/{match_id}")(match_detail)
+    app.get("/api/editions/{year}/matches/{match_id}/pressure-map.png")(pressure_map_png)
     app.get("/api/editions/{year}/teams")(edition_route(service.teams, gold_endpoint="teams"))
     app.get("/api/editions/{year}/players")(edition_route(service.players, gold_endpoint="players"))
     app.get("/api/editions/{year}/profiles")(edition_route(service.profiles, gold_endpoint="profiles"))
@@ -438,9 +575,12 @@ code {{ color:#10ce8e; }}
     if static_dir is not None:
         resolved_static = Path(static_dir)
         if resolved_static.is_dir():
+            blocked_static_assets = set(ADMIN_STATIC_ASSETS)
+            if not identity_review_flag:
+                blocked_static_assets |= IDENTITY_REVIEW_STATIC_ASSETS
             app.mount(
                 "/static",
-                NoCacheStaticFiles(directory=resolved_static),
+                NoCacheStaticFiles(directory=resolved_static, blocked_assets=frozenset(blocked_static_assets)),
                 name="static",
             )
             favicon = resolved_static / "favicon.svg"
@@ -475,14 +615,64 @@ code {{ color:#10ce8e; }}
                 #             headers={"Cache-Control": "no-store"},
                 #         )
 
+                identity_review_index = resolved_static / "identity-review.html"
+                if identity_review_flag and identity_review_index.exists():
+                    @app.get("/identity-review", include_in_schema=False)
+                    def identity_review_spa() -> FileResponse:
+                        return FileResponse(
+                            identity_review_index,
+                            headers={"Cache-Control": "no-store"},
+                        )
+
                 @app.get("/{full_path:path}", include_in_schema=False)
-                def spa_fallback(full_path: str) -> FileResponse:
+                def spa_fallback(full_path: str, request: Request) -> Response:
                     first_segment = full_path.strip("/").split("/", 1)[0]
-                    if first_segment in ("history", "about") or first_segment.isdigit():
+                    if first_segment in ("history", "about"):
                         return spa_index()
+                    if first_segment.isdigit():
+                        if int(first_segment) in service.homologated:
+                            return spa_index()
+                        # Not homologated (see webapp/editions.py): the status stays 404
+                        # for crawlers/links, but the body is still the SPA so the visitor
+                        # sees "Edição não disponível" with a way out, not a raw JSON error.
+                        return FileResponse(
+                            index,
+                            status_code=404,
+                            headers={"Cache-Control": "no-store"},
+                        )
+                    # A visitor who typed a wrong address gets a page in Portuguese with a way out; API clients and
+                    # crawlers asking for anything else keep the plain JSON 404.
+                    if first_segment != "api" and "text/html" in request.headers.get("accept", ""):
+                        return HTMLResponse(_NOT_FOUND_PAGE, status_code=404, headers={"Cache-Control": "no-store"})
                     raise HTTPException(status_code=404, detail="Not Found")
 
     return app
 
+
+_NOT_FOUND_PAGE = """<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Página não encontrada · worldcup.dev</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #000; color: #f5f5f5;
+           font-family: system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center; padding: 24px; }
+    h1 { font-size: clamp(1.6rem, 5vw, 2.4rem); margin: 0 0 12px; }
+    p { margin: 0 0 24px; color: #b5b5b5; }
+    a { color: #fff; background: #2a2a2a; padding: 12px 20px; border-radius: 999px; text-decoration: none; font-weight: 600; }
+    a:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Página não encontrada</h1>
+    <p>O endereço que você abriu não existe. Volte ao início para navegar pelas Copas do Mundo.</p>
+    <a href="/">Voltar ao início</a>
+  </main>
+</body>
+</html>
+"""
 
 app = create_app()

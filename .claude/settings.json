@@ -2,7 +2,8 @@
   "permissions": {
     "allow": [
       "Bash(git mv *)",
-      "Bash(docker compose *)"
+      "Bash(docker compose *)",
+      "Bash(grep -n '`xa` also stays NULL\\\\|xa.*stays NULL' /home/jvmello/projects/world-cup-analytics/src/statsbomb/serving.py)"
     ]
   }
 }

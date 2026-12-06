@@ -1,8 +1,8 @@
 # Catálogo StatsBomb Open Data — cobertura e licença
 
 Levantamento do StatsBomb Open Data (`github.com/statsbomb/open-data`), a
-mesma fonte já usada pelo projeto para a edição histórica de 2022
-(`src/extract_statsbomb_world_cup.py`). Complementa
+mesma fonte já usada pelo projeto para as edições 2019/2022/2023
+(`src/statsbomb/` — ver `specs/019-statsbomb-multi-edition/`). Complementa
 [`thestatsapi_catalog.md`](thestatsapi_catalog.md) — resposta direta à
 pergunta "tem Copa do Mundo Feminina?" que ficou em aberto lá.
 
@@ -137,7 +137,7 @@ licença que restringe onde esse dado pode aparecer.
   qual** — schemas diferentes (já é assim hoje: `shot.xg` da TheStatsAPI vs
   `shot.statsbomb_xg` do arquivo 2022), licenças diferentes, e a atribuição
   com logo da StatsBomb precisa aparecer onde o dado dela for exibido.
-- **Nenhuma lacuna técnica de ingestão** — o projeto já tem
-  `src/extract_statsbomb_world_cup.py` funcionando com `statsbombpy`; estender
-  para outra competição/temporada é generalizar `WORLD_CUP_SEASONS` em
-  `src/config.py`, mesmo padrão da recomendação para a TheStatsAPI.
+- **Nenhuma lacuna técnica de ingestão** — o projeto já tem `src/statsbomb/
+  extract.py` funcionando com `statsbombpy`; estender para outra competição/
+  temporada é acrescentar uma entrada em `WORLD_CUP_SEASONS` em
+  `src/statsbomb/config.py`, mesmo padrão da recomendação para a TheStatsAPI.

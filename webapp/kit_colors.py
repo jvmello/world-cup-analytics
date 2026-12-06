@@ -60,14 +60,20 @@ def _phase_key(stem: str) -> str:
     return stem.strip().casefold().replace("-", "_").replace(" ", "_")
 
 
-@lru_cache(maxsize=4)
-def load_kit_colors(root: str = "kit_pallete") -> dict[tuple[str, frozenset[str]], dict[str, Any]]:
-    """Parse every kit_pallete/*.md file into {(phase, {teamA, teamB}): kits}.
+@lru_cache(maxsize=16)
+def load_kit_colors(edition_year: int, root: str = "kit_pallete") -> dict[tuple[str, frozenset[str]], dict[str, Any]]:
+    """Parse every kit_pallete/{edition_year}/*.md file into
+    {(phase, {teamA, teamB}): kits}. Each edition has its own subfolder
+    (`kit_pallete/2026/`, `kit_pallete/2022/`, ...) since the same fixture
+    (phase + team pair) can happen in different tournaments with different
+    kits — keying by year avoids collisions across editions.
 
     Unknown PT names or unparsable lines are skipped with a warning print — the
-    match simply falls back to the identity colors."""
+    match simply falls back to the identity colors. A missing/empty edition
+    folder (no kit data sourced yet) returns an empty mapping — same as
+    today's "no kit color" fallback, not an error."""
     mapping: dict[tuple[str, frozenset[str]], dict[str, Any]] = {}
-    base = Path(root)
+    base = Path(root) / str(edition_year)
     if not base.is_dir():
         return mapping
     for path in sorted(base.glob("*.md")):
@@ -95,7 +101,7 @@ def load_kit_colors(root: str = "kit_pallete") -> dict[tuple[str, frozenset[str]
     return mapping
 
 
-def kits_for(stage: Any, group_name: Any, home: Any, away: Any, root: str = "kit_pallete") -> dict[str, Any] | None:
+def kits_for(edition_year: int, stage: Any, group_name: Any, home: Any, away: Any, root: str = "kit_pallete") -> dict[str, Any] | None:
     """Kits for a fixture: phase derived from the stage (group matches normalize
     to group_stage regardless of the raw label)."""
     if not home or not away:
@@ -103,5 +109,5 @@ def kits_for(stage: Any, group_name: Any, home: Any, away: Any, root: str = "kit
     phase = _phase_key(str(stage or ""))
     if group_name or "group" in phase:
         phase = "group_stage"
-    entry = load_kit_colors(root).get((phase, frozenset({str(home), str(away)})))
+    entry = load_kit_colors(edition_year, root).get((phase, frozenset({str(home), str(away)})))
     return entry["teams"] if entry else None

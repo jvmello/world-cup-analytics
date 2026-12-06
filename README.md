@@ -2,12 +2,13 @@
 
 World Cup Analytics is a local analytics project for exploring FIFA World Cup data with a bronze/silver/gold data pipeline and a FastAPI-served web application.
 
-The current focus is turning StatsBomb World Cup data into usable competition, team, and player views.
+The application supports multiple editions from two sources:
 
-The application supports two source profiles:
+- 2026: TheStatsAPI (match-level data, Postgres `gold`/`core` schema, the deepest product experience).
+- 2019, 2022, 2023: StatsBomb open data (event-level, also served from Postgres `gold`/`core` — see `src/statsbomb/` and `specs/019-statsbomb-multi-edition/`). 2019 and 2023 are the Women's World Cup.
+- 1958-2018 (a handful of editions StatsBomb has published): granular event data served from the older all-Parquet pipeline, no dedicated visual identity.
 
-- 2022: granular StatsBomb event data.
-- 2026: aggregate FIFA post-match PDF reports plus the scheduled tournament structure.
+Postgres is the source of truth for any edition materialized into `gold.*`; Parquet under `data/` remains the staging/rollback layer for historic StatsBomb editions and the fallback for editions without a Postgres substrate.
 
 ## Primary Web Application
 
@@ -86,14 +87,16 @@ make build
 make up
 ```
 
-Run the full data pipeline:
+Run the StatsBomb pipeline (bronze extract -> silver -> Postgres gold, per edition):
 
 ```bash
-make pipeline
-make dim_player
-make player_offensive
+make statsbomb-pipeline YEAR=2019
+make statsbomb-pipeline YEAR=2022
+make statsbomb-pipeline YEAR=2023
 make tournament_structure
 ```
+
+Omit `YEAR=` to run every configured StatsBomb season (10 editions, 1958-2023).
 
 Start the web application:
 
@@ -107,22 +110,28 @@ The app is served at:
 http://localhost:8010
 ```
 
-Use the edition selector in the application header to switch between 2022 and
-2026. Views that require granular event coordinates remain available only when
-the selected edition provides them.
+Use the edition selector in the application header to switch editions (2026
+default). Views that require granular event coordinates remain available only
+when the selected edition provides them.
 
 ## Useful Commands
 
-Generate the main gold layer:
+Extract a single StatsBomb season to bronze parquet:
 
 ```bash
-make gold
+make statsbomb-extract YEAR=2023
 ```
 
-Generate player offensive gold tables:
+Build silver parquet from bronze (per edition):
 
 ```bash
-make player_offensive
+make statsbomb-silver YEAR=2023
+```
+
+Build the Postgres gold/core substrate from silver (per edition):
+
+```bash
+make statsbomb-serving YEAR=2023
 ```
 
 Generate the 2026 tournament structure:
@@ -131,10 +140,10 @@ Generate the 2026 tournament structure:
 make tournament_structure
 ```
 
-Validate World Cup data availability:
+Validate StatsBomb bronze/silver coverage and Postgres gold/core consistency:
 
 ```bash
-make validate
+make statsbomb-validate
 ```
 
 ### Ingest TheStatsAPI 2026 data

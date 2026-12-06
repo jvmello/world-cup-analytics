@@ -1,0 +1,115 @@
+dataset,layer,grain,field_path,type,nullable,description,example
+matches,gold,one match,edition_year,integer,no,World Cup edition year,2022
+matches,gold,one match,match_id,text,no,StatsBomb match id,3869151
+matches,gold,one match,match_date,timestamptz,yes,Kickoff date/time,2022-11-22T13:00:00
+matches,gold,one match,stage,text,yes,Competition stage,Group Stage
+matches,gold,one match,group_name,text,yes,"Group letter; 2023 Women's falls back to a hardcoded table (StatsBomb leaves it null natively)",C
+matches,gold,one match,venue_name,text,yes,Stadium name,Lusail Stadium
+matches,gold,one match,venue_city,text,yes,Always null for StatsBomb (no venue_city field in this pipeline),
+matches,gold,one match,referee,text,yes,Referee name,Fernando Rapallini
+matches,gold,one match,home_team_id / away_team_id,text,yes,StatsBomb team id per side,779
+matches,gold,one match,home_team_name / away_team_name,text,yes,"Team name, cleaned (women's suffix stripped, aliases applied)",Argentina
+matches,gold,one match,home_score / away_score,numeric,yes,Final score (full time + extra time),2
+matches,gold,one match,penalty_home_score / penalty_away_score,numeric,yes,Always null — not exposed as a structured field by this pipeline,
+matches,gold,one match,winner_name,text,yes,Winning team name when scores differ,Argentina
+matches,gold,one match,decided_by,text,yes,"Always ""regulation"" when set (penalty shootouts not classified)",regulation
+matches,gold,one match,home_xg / away_xg,numeric,yes,Sum of statsbomb_xg over that team's Shot events,1.482
+matches,gold,one match,home_shots / away_shots,integer,yes,Count of that team's Shot events,14
+matches,gold,one match,home_high_turnovers / away_high_turnovers,integer,yes,"Interception/Duel/Block/Ball Recovery events with x>=80 (final third)",25
+matches,gold,one match,home_passes_under_pressure / away_passes_under_pressure,integer,yes,Pass events with under_pressure true,127
+matches,gold,one match,home_passes_under_pressure_completed / away_passes_under_pressure_completed,integer,yes,Subset of the above with pass_outcome null,97
+matches,gold,one match,home_ppda / away_ppda,numeric,yes,"Passes allowed per defensive action — opponent's completed passes in own defensive two-thirds (x<=72) / own defensive actions in press zone (x>=48); lower = more intense press",2.24
+matches,gold,one match,detail.home_kit / detail.away_kit,jsonb,yes,Kit colors resolved from webapp.kit_colors,
+matches,gold,one match,detail.stadium_country,jsonb,yes,Stadium's country name,Qatar
+matches,gold,one match,detail.source,jsonb,no,"Always ""statsbomb""",statsbomb
+match_players,gold,"one player per match, scope=match",edition_year,integer,no,World Cup edition year,2022
+match_players,gold,"one player per match, scope=match",match_id,text,no,StatsBomb match id,3869151
+match_players,gold,"one player per match, scope=match",player_id,text,no,StatsBomb player id,5503
+match_players,gold,"one player per match, scope=match",team_id / team_name,text,yes,Player's team for this match,Argentina
+match_players,gold,"one player per match, scope=match",player_name,text,yes,Full legal name (nickname rides in stats.player_nickname),Lionel Andrés Messi Cuccittini
+match_players,gold,"one player per match, scope=match",position,text,yes,"Raw StatsBomb position label of the player's first stint, e.g. ""Right Center Back""",Center Forward
+match_players,gold,"one player per match, scope=match",resolved_position,text,yes,Position translated to this product's Portuguese role vocabulary,Centroavante
+match_players,gold,"one player per match, scope=match",benchmark_position,text,yes,Always null at match scope (only computed in players_agg),
+match_players,gold,"one player per match, scope=match",scope,text,no,"Always ""match""",match
+match_players,gold,"one player per match, scope=match",minutes_played,numeric,yes,"Summed from lineup positions[].from/.to stints, not simply 90 minus time off",90.0
+match_players,gold,"one player per match, scope=match",goals / assists,numeric,yes,"Goals from Shot events; assists count pass_goal_assist events (different from xa)",1
+match_players,gold,"one player per match, scope=match",xg,numeric,yes,Sum of statsbomb_xg over this player's shots in the match,0.71
+match_players,gold,"one player per match, scope=match",xa,numeric,yes,"xG of the shot(s) this player's pass_shot_assist passes set up, via pass_assisted_shot_id -> shots.shot_id",0.708
+match_players,gold,"one player per match, scope=match",shots,numeric,yes,Count of Shot events,5
+match_players,gold,"one player per match, scope=match",passes / accurate_passes,numeric,yes,"Pass events; accurate = pass_outcome null",728
+match_players,gold,"one player per match, scope=match",key_passes,numeric,yes,Pass events with pass_shot_assist true,3
+match_players,gold,"one player per match, scope=match",duels_won,numeric,yes,"Duel events with duel_type==""Tackle"" and duel_outcome containing won/success",2
+match_players,gold,"one player per match, scope=match",successful_dribbles,numeric,yes,"Dribble events with dribble_outcome==""Complete""",4
+match_players,gold,"one player per match, scope=match",tackles,numeric,yes,"Duel events with duel_type==""Tackle""",5
+match_players,gold,"one player per match, scope=match",interceptions,numeric,yes,Interception events (any outcome),2
+match_players,gold,"one player per match, scope=match",clearances,numeric,yes,Clearance events,3
+match_players,gold,"one player per match, scope=match",recoveries,numeric,yes,"Ball Recovery events not flagged ball_recovery_recovery_failure",6
+match_players,gold,"one player per match, scope=match",saves,numeric,yes,"Goal Keeper events with goalkeeper_type containing ""saved""",4
+match_players,gold,"one player per match, scope=match",pressures,numeric,yes,Pressure events,12
+match_players,gold,"one player per match, scope=match",counterpressures,numeric,yes,Any event flagged counterpress true,3
+match_players,gold,"one player per match, scope=match",progressive_passes / progressive_carries,numeric,yes,"Pass/Carry gaining >=10 StatsBomb units toward goal or crossing into the final third",15
+match_players,gold,"one player per match, scope=match",progressive_distance,numeric,yes,Combined forward-gain distance of progressive passes+carries,415.1
+match_players,gold,"one player per match, scope=match",pressured_passes / pressured_pass_accuracy,numeric,yes,"Pass events with under_pressure true; accuracy = completed/total as a percentage",78.4
+match_players,gold,"one player per match, scope=match",total_long_balls / accurate_long_balls / long_pass_accuracy,numeric,yes,"Pass events with pass_length>=30; accuracy as a percentage",65.0
+match_players,gold,"one player per match, scope=match",rating / impact_score,numeric,yes,"Always null — product decision, exclusive to 2026/TheStatsAPI",
+match_players,gold,"one player per match, scope=match",stats.jersey_number,jsonb,yes,Shirt number,10
+match_players,gold,"one player per match, scope=match",stats.player_nickname,jsonb,yes,Common/short name if StatsBomb provides one,Lionel Messi
+match_shots,gold,one shot,edition_year / match_id / shot_id,text,no,Identity keys,3869151 / <uuid>
+match_shots,gold,one shot,team_id / team_name / player_id / player_name,text,yes,Who took the shot,Argentina / Lionel Messi
+match_shots,gold,one shot,minute,numeric,yes,Match minute,72
+match_shots,gold,one shot,x / y,numeric,yes,Shot origin in StatsBomb's 120x80 pitch space,108 / 40
+match_shots,gold,one shot,xg,numeric,yes,statsbomb_xg for this shot,0.783
+match_shots,gold,one shot,body_part / shot_type / shot_outcome,text,yes,"Descriptive fields, e.g. ""Left Foot""/""Penalty""/""Goal""",Left Foot
+match_shots,gold,one shot,is_goal / is_on_target / is_penalty,boolean,yes,Derived flags (see match dictionary body for exact outcome sets),true
+match_shots,gold,one shot,payload.shot_end_y / payload.shot_end_z,jsonb,yes,"Goal-mouth placement (height/side); only meaningful once the shot reaches the goal line",43.3 / 1.4
+match_shots,gold,one shot,payload.period,jsonb,yes,"1/2 regulation halves, 3/4 extra time, 5 penalty shootout",2
+match_shots,gold,one shot,payload.has_360,jsonb,yes,Whether this edition/match has 360 tracking data (informational only),false
+match_events,gold,one "interesting" event,edition_year / match_id / event_id,text,no,Identity keys,3869151 / <uuid>
+match_events,gold,one "interesting" event,event_type,text,yes,"One of Pass, Carry, Pressure, Ball Recovery, Duel, Interception, Block, Clearance (shots live in match_shots instead)",Pass
+match_events,gold,one "interesting" event,team_id / team_name / player_id / player_name,text,yes,Who performed the event,Argentina / Lionel Messi
+match_events,gold,one "interesting" event,period,integer,yes,"1/2 regulation halves, 3/4 extra time, 5 penalty shootout",2
+match_events,gold,one "interesting" event,minute,numeric,yes,Match minute,72
+match_events,gold,one "interesting" event,x / y,numeric,yes,Event origin (StatsBomb's own attacking-direction convention — see body of the dictionary),85 / 40
+match_events,gold,one "interesting" event,end_x / end_y,numeric,yes,"Event destination; only populated for Pass (pass_end_x/y) and Carry (carry_end_x/y), null otherwise",95 / 38
+match_events,gold,one "interesting" event,completed,boolean,yes,"Meaning depends on event_type — see body of the dictionary for the exact per-type rule",true
+match_events,gold,one "interesting" event,progressive,boolean,yes,"Pass/Carry only — same >=10-unit/final-third formula as match_players.progressive_passes",true
+match_events,gold,one "interesting" event,counterpress,boolean,yes,Raw StatsBomb flag,false
+match_events,gold,one "interesting" event,recipient_name,text,yes,Pass only — who received the ball,Julián Álvarez
+match_events,gold,one "interesting" event,payload.under_pressure,jsonb,yes,Pass only,true
+match_events,gold,one "interesting" event,payload.duel_type,jsonb,yes,"Duel only — Tackle, 50/50 or Aerial Lost",Tackle
+players_agg,gold,"one player per edition, scope=all",edition_year / scope,text,no,"scope is always ""all"" for StatsBomb",2022 / all
+players_agg,gold,"one player per edition, scope=all",player_id / player_name / team_id / team_name,text,yes,Identity,5503 / Lionel Messi
+players_agg,gold,"one player per edition, scope=all",position / resolved_position,text,yes,Same semantics as match_players,Centroavante
+players_agg,gold,"one player per edition, scope=all",benchmark_position,text,yes,"Cohort used for radar percentile reference (assign_benchmark_cohorts)",Centroavante
+players_agg,gold,"one player per edition, scope=all",games,integer,yes,Distinct match_id the player appears in,7
+players_agg,gold,"one player per edition, scope=all",minutes_played / goals / assists / xg / xa / shots,numeric,yes,Season sums of the match_players columns,
+players_agg,gold,"one player per edition, scope=all",passes / accurate_passes,numeric,yes,Season sums,
+players_agg,gold,"one player per edition, scope=all",pass_accuracy,numeric,yes,"accurate_passes/passes*100 — only computed at this scope, not in match_players",83.3
+players_agg,gold,"one player per edition, scope=all",key_passes / duels_won / successful_dribbles / tackles / interceptions / clearances / recoveries / saves / pressures / counterpressures,numeric,yes,Season sums of the match_players columns,
+players_agg,gold,"one player per edition, scope=all",progressive_passes / progressive_carries / progressive_distance,numeric,yes,Season sums,
+players_agg,gold,"one player per edition, scope=all",pressured_passes / pressured_pass_accuracy / total_long_balls / accurate_long_balls / long_pass_accuracy,numeric,yes,Season sums / recomputed accuracy,
+players_agg,gold,"one player per edition, scope=all",rating / impact_score,numeric,yes,Always null,
+players_agg,gold,"one player per edition, scope=all",radar,jsonb array,yes,"Per-dimension percentile scores (Ataque/Criação/Progressão/Passe/Defesa/Duelos/Participação/Pressão or goalkeeper set), season totals vs. edition cohort",
+players_agg,gold,"one player per edition, scope=all",radar_dimensions,jsonb object,yes,Same data as radar keyed by dimension name,
+players_agg,gold,"one player per edition, scope=all",benchmarks,jsonb,yes,"Always {} — reserved field, not populated",
+players_agg,gold,"one player per edition, scope=all",stats.player_nickname,jsonb,yes,Common/short name when StatsBomb provides one,Lionel Messi
+teams_agg,gold,one team per edition (all stages),edition_year / team_id / team_name,text,no,Identity,2022 / 779 / Argentina
+teams_agg,gold,one team per edition (all stages),group_name,text,yes,Set only when a group-stage match had a known group,C
+teams_agg,gold,one team per edition (all stages),played / wins / draws / losses / points,integer,yes,"Campaign totals across every stage (group + knockout) — not group-only, see standings for that",7 / 6 / 0 / 1 / 18
+teams_agg,gold,one team per edition (all stages),goals_for / goals_against / goal_difference,integer,yes,Campaign totals,15 / 8 / 7
+teams_agg,gold,one team per edition (all stages),xg / xga / xg_difference,numeric,yes,Campaign xG totals,
+teams_agg,gold,one team per edition (all stages),shots,integer,yes,Campaign shot count,
+standings,gold,one team per group,edition_year / group_name / position / team_id / team_name,text,no,Identity + rank within group,2022 / C / 1 / 779 / Argentina
+standings,gold,one team per group,played / wins / draws / losses / points,integer,yes,"Group-stage matches only (recomputed separately from teams_agg to avoid leaking knockout results)",3 / 2 / 0 / 1 / 6
+standings,gold,one team per group,goals_for / goals_against / goal_difference,integer,yes,Group-stage totals,
+standings,gold,one team per group,classification_status,text,yes,Always null — not classified by this pipeline,
+standings,gold,one team per group,row,jsonb,yes,Full team snapshot object (same shape as teams_agg row) backing this ranking,
+edition_summary,gold,one row per edition,edition_year,integer,no,World Cup edition year,2022
+edition_summary,gold,one row per edition,matches / finished,integer,yes,"Both always equal to len(match_rows) — no in-progress concept for archived editions",64
+edition_summary,gold,one row per edition,teams / players,integer,yes,Distinct team_id / player_id across the edition,32 / 829
+edition_summary,gold,one row per edition,goals,integer,yes,Sum of home_score+away_score across all matches,172
+edition_summary,gold,one row per edition,shots,integer,yes,len(match_shot_rows),1494
+edition_summary,gold,one row per edition,xg,numeric,yes,Sum of home_xg+away_xg across all matches,
+edition_summary,gold,one row per edition,summary.source,jsonb,no,"Always ""statsbomb""",statsbomb
+edition_summary,gold,one row per edition,summary.competition_label / gender / competition_id / season_id,jsonb,yes,StatsBomb's own competition/season identity for this edition,FIFA World Cup / male / 43 / 106
+api_payloads,gold,n/a,(none),n/a,n/a,"Always empty for StatsBomb — no pre-computed JSON payload system; DataService falls through to the generic read-time path instead",

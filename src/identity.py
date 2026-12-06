@@ -1,10 +1,17 @@
-"""Internal identity resolution: TheStatsAPI ids -> project-owned surrogate ids.
+"""Internal identity resolution: external source ids -> project-owned
+surrogate ids. Shared across every ingestion pipeline (`thestatsapi`,
+`statsbomb`, ...) — each one calls `resolve_identity_from_build` with its own
+`source` tag ("thestatsapi", "statsbomb"), and every source funnels into the
+same `core.teams`/`core.players`/`core.matches`/`core.external_ids` registry.
 
 Resolved directly from the in-memory `GoldServingBuild` substrate, *before*
 anything is written to `gold.*` — see `GoldServingRepository.replace_year` in
-serving.py. `core.*` is a persistent registry that survives gold rebuilds: a
-TheStatsAPI id always resolves to the same internal id, no matter how many
-times gold is rebuilt from bronze. See specs/018-internal-ids/ for the design.
+gold_schema.py. `core.*` is a persistent registry that survives gold
+rebuilds: a given (source, external_id) pair always resolves to the same
+internal id, no matter how many times gold is rebuilt from bronze. Different
+sources never resolve to the same internal id automatically — see
+specs/018-internal-ids/ and specs/019-statsbomb-multi-edition/ for the design
+(and why cross-source entity unification is explicitly out of scope).
 """
 
 from __future__ import annotations
@@ -16,21 +23,18 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
 
-SOURCE = "thestatsapi"
-DEFAULT_SCHEDULE_CSV = Path("docs/world_cup_2026_official_schedule.csv")
-
 # Matches "Group H Winner" / "Group J Runner-up" — the schedule's bracket-slot
 # placeholders before the knockout draw resolves. Deliberately doesn't cover
 # "Group A/B/C/D 3rd Place" (depends on which 8 of 12 third-place teams
-# qualify — that resolution already lives in
-# TheStatsApiBronzeService.knockout_state, out of scope for this fallback) or
-# "Match 74 Winner" (round of 16+, needs another match already resolved).
+# qualify — that resolution lives in each pipeline's own knockout-state logic,
+# out of scope for this fallback) or "Match 74 Winner" (round of 16+, needs
+# another match already resolved).
 _GROUP_SLOT_RE = re.compile(r"^Group ([A-Za-z])\s+(Winner|Runner-up)$")
 
 
 @dataclass(frozen=True)
 class IdentityMaps:
-    """Raw TheStatsAPI id -> internal id, resolved for one build."""
+    """External id (one source) -> internal id, resolved for one build."""
 
     team: dict[str, int] = field(default_factory=dict)
     player: dict[str, int] = field(default_factory=dict)
@@ -38,21 +42,27 @@ class IdentityMaps:
     match_key: dict[str, str] = field(default_factory=dict)
 
 
+def _default_schedule_csv(year: int) -> Path:
+    return Path(f"docs/world_cup_{year}_official_schedule.csv")
+
+
 def resolve_identity_from_build(
     cur: Any,
     year: int,
     build: Any,
     *,
-    schedule_csv: Path | str = DEFAULT_SCHEDULE_CSV,
+    source: str,
+    schedule_csv: Path | str | None = None,
 ) -> tuple[IdentityMaps, dict[str, int]]:
-    """Resolve every TheStatsAPI id in `build` into core.* internal ids and
-    stamp `*_internal_id` / `match_key` onto each row dict *in place*, so the
-    normal gold insert path picks them up like any other column.
+    """Resolve every external id in `build` (tagged `source`) into core.*
+    internal ids and stamp `*_internal_id` / `match_key` onto each row dict
+    *in place*, so the normal gold insert path picks them up like any other
+    column.
 
     Returns (maps, report) — `maps` is reused to enrich api_payloads JSON
     bodies with the same ids/keys (see `enrich_payload`).
     """
-    _load_official_schedule(cur, schedule_csv)
+    _load_official_schedule(cur, schedule_csv or _default_schedule_csv(year))
 
     team_names = _collect_names(
         build,
@@ -67,16 +77,17 @@ def resolve_identity_from_build(
     )
     # A player's domestic club (club_team_id/club_name, e.g. "Real Madrid") is a
     # different entity than the World Cup squads above, but it's still just a
-    # "team" as far as TheStatsAPI/core.teams are concerned — same registry, same
+    # "team" as far as this source/core.teams is concerned — same registry, same
     # UNIQUE(source, entity_type, external_id) external_ids row shape. Only lives
     # nested inside the raw player dict (the `stats` JSONB column), not as a
     # top-level substrate column, so it needs its own collection pass.
     for club_id, club_name in _collect_club_team_names(build).items():
         if club_id not in team_names or (club_name and not team_names[club_id]):
             team_names[club_id] = club_name
-    team_map = _resolve_entities(cur, "team", team_names)
+    team_map = _resolve_entities(cur, source, "team", team_names)
     player_map = _resolve_entities(
         cur,
+        source,
         "player",
         _collect_names(
             build,
@@ -87,7 +98,7 @@ def resolve_identity_from_build(
             ],
         ),
     )
-    match_map = _resolve_matches(cur, year, build)
+    match_map = _resolve_matches(cur, source, year, build)
     match_key_map = _stamp_match_keys(cur, year, build, match_map)
 
     for row in build.matches:
@@ -134,7 +145,7 @@ _BARE_ID_HINTS = {
 
 
 def enrich_payload(value: Any, maps: IdentityMaps, key_hint: str | None = None) -> Any:
-    """Recursively replace every raw TheStatsAPI id in a payload tree with the
+    """Recursively replace every external id in a payload tree with the
     internal id — *in place, under the same field name* (match_id, team_id,
     player_id, home_team_id, away_team_id, club_team_id, winner_id,
     eliminated_id, plus a handful of bare `id` fields disambiguated by
@@ -215,55 +226,55 @@ def _collect_club_team_names(build: Any) -> dict[str, str | None]:
     return names
 
 
-def _resolve_entities(cur: Any, entity_type: str, names: dict[str, str | None]) -> dict[str, int]:
+def _resolve_entities(cur: Any, source: str, entity_type: str, names: dict[str, str | None]) -> dict[str, int]:
     return {
-        external_id: _resolve_or_create_simple(cur, entity_type, external_id, name)
+        external_id: _resolve_or_create_simple(cur, source, entity_type, external_id, name)
         for external_id, name in names.items()
     }
 
 
-def _resolve_or_create_simple(cur: Any, entity_type: str, external_id: str, name: str | None) -> int:
-    internal_id = _lookup_external(cur, entity_type, external_id)
+def _resolve_or_create_simple(cur: Any, source: str, entity_type: str, external_id: str, name: str | None) -> int:
+    internal_id = _lookup_external(cur, source, entity_type, external_id)
     if internal_id is not None:
         return internal_id
     table = "core.teams" if entity_type == "team" else "core.players"
     cur.execute(f"INSERT INTO {table} (display_name) VALUES (%s) RETURNING id", (name,))
     internal_id = cur.fetchone()[0]
-    _link_external(cur, entity_type, external_id, internal_id)
+    _link_external(cur, source, entity_type, external_id, internal_id)
     return internal_id
 
 
-def _resolve_matches(cur: Any, year: int, build: Any) -> dict[str, int]:
+def _resolve_matches(cur: Any, source: str, year: int, build: Any) -> dict[str, int]:
     match_ids = {row.get("match_id") for row in build.matches if row.get("match_id")}
     result: dict[str, int] = {}
     for match_id in match_ids:
-        internal_id = _lookup_external(cur, "match", match_id)
+        internal_id = _lookup_external(cur, source, "match", match_id)
         if internal_id is None:
             cur.execute("INSERT INTO core.matches (edition_year) VALUES (%s) RETURNING id", (year,))
             internal_id = cur.fetchone()[0]
-            _link_external(cur, "match", match_id, internal_id)
+            _link_external(cur, source, "match", match_id, internal_id)
         result[match_id] = internal_id
     return result
 
 
-def _lookup_external(cur: Any, entity_type: str, external_id: str) -> int | None:
+def _lookup_external(cur: Any, source: str, entity_type: str, external_id: str) -> int | None:
     cur.execute(
         "SELECT internal_id FROM core.external_ids "
         "WHERE source = %s AND entity_type = %s AND external_id = %s",
-        (SOURCE, entity_type, external_id),
+        (source, entity_type, external_id),
     )
     row = cur.fetchone()
     return row[0] if row else None
 
 
-def _link_external(cur: Any, entity_type: str, external_id: str, internal_id: int) -> None:
+def _link_external(cur: Any, source: str, entity_type: str, external_id: str, internal_id: int) -> None:
     cur.execute(
         """
         INSERT INTO core.external_ids (entity_type, internal_id, source, external_id)
         VALUES (%s, %s, %s, %s)
         ON CONFLICT (source, entity_type, external_id) DO NOTHING
         """,
-        (entity_type, internal_id, SOURCE, external_id),
+        (entity_type, internal_id, source, external_id),
     )
 
 
@@ -311,6 +322,28 @@ def _load_official_schedule(cur: Any, schedule_csv: Path | str) -> None:
     )
 
 
+def _venue_date_candidates(
+    schedule: list[tuple[Any, ...]], claimed: set[int], venue: str, local_date: Any
+) -> list[int]:
+    """Official match numbers at `venue` within +/-1 day of `local_date` (the tolerance absorbs the
+    UTC/local calendar-day boundary). When more than one qualifies — two matches at the same stadium
+    on consecutive days, e.g. the 2019 semi-finals at Groupama Stadium (2 and 3 July) — the exact
+    date breaks the tie instead of leaving both unresolved."""
+    near = [
+        (number, sched_date)
+        for number, sched_date, sched_venue, _stage, _a, _b in schedule
+        if number not in claimed
+        and sched_date is not None
+        and (sched_venue or "").strip().casefold() == venue
+        and abs((sched_date - local_date).days) <= 1
+    ]
+    if len(near) > 1:
+        exact = [number for number, sched_date in near if sched_date == local_date]
+        if len(exact) == 1:
+            return exact
+    return [number for number, _sched_date in near]
+
+
 def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]) -> dict[str, str]:
     """Join each match's (venue, local date) against core.official_schedule
     — validated as a unique key across the 104 official 2026 matches (see
@@ -324,7 +357,7 @@ def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]
     1. Stage name alone: "Final"/"Third Place" only happen once in the
        whole tournament, no date/venue needed.
     2. Bracket-slot placeholders ("Group H Winner", "Group J Runner-up")
-       resolved against core.matches' own group.standings — works for any
+       resolved against core.matches' own group standings — works for any
        stage as long as both sides are single-group Winner/Runner-up slots
        (not "3rd place", which depends on which 8 of 12 qualify, nor
        "Match N Winner", which needs another match already resolved).
@@ -332,7 +365,9 @@ def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]
     Already-claimed official_match_numbers (from a prior build, or claimed
     earlier in this same pass) are never reused — a genuine ambiguity stays
     unresolved rather than colliding with core.matches.match_key's UNIQUE
-    constraint.
+    constraint. This function is edition-agnostic (works the same for any
+    `core.official_schedule` rows matching `year`), so it applies unchanged
+    to every source (thestatsapi, statsbomb).
     """
     cur.execute(
         "SELECT official_match_number, match_date, venue_name, stage, team_a, team_b "
@@ -384,14 +419,7 @@ def _stamp_match_keys(cur: Any, year: int, build: Any, match_map: dict[str, int]
         venue = (row.get("venue_name") or "").strip().casefold()
         local_date = _parse_utc_date(row.get("match_date"))
         candidates = (
-            [
-                number
-                for number, sched_date, sched_venue, _stage, _a, _b in schedule
-                if number not in claimed
-                and sched_date is not None
-                and (sched_venue or "").strip().casefold() == venue
-                and abs((sched_date - local_date).days) <= 1
-            ]
+            _venue_date_candidates(schedule, claimed, venue, local_date)
             if venue and local_date is not None
             else []
         )

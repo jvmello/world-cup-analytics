@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from math import floor
+from math import exp, floor
 from typing import Any
 import unicodedata
 
@@ -348,3 +348,106 @@ def calculate_player_radar(
         "radar": radar,
         "profile_score": profile_score,
     }
+
+
+def calculate_match_impact(row: dict[str, Any], match: dict[str, Any]) -> dict[str, Any]:
+    """Score decisive actions in one player's single match. Source-agnostic like
+    the radar functions above — no `rating` dependency (cut from the product
+    entirely, so the score simply starts at 0 instead of a rating-anchored
+    base) and no positional percentile, just raw box-score actions weighted by
+    role. `row` needs macroposition (or `position`, via `macroposition_for`),
+    minutes_played, goals, assists, xg, xa, shots_on_target, key_passes,
+    tackles, interceptions, clearances, recoveries, duels_won, accurate_passes,
+    successful_dribbles — goalkeepers additionally saves, team_name and
+    (optional) goals_conceded, derived from `match` when absent. `match` needs
+    home_team/away_team/home_score/away_score (goalkeeper fallback only)."""
+
+    def value(key: str) -> float:
+        return float(_number(row.get(key)) or 0)
+
+    role = str(row.get("macroposition") or macroposition_for(row.get("position")))
+    minutes = value("minutes_played")
+    if minutes <= 0:
+        return {"score": 0.0, "category": "Participação", "reasons": []}
+
+    if role == "Goleiro":
+        team, home, away = row.get("team_name"), match.get("home_team"), match.get("away_team")
+        conceded = value("goals_conceded")
+        if not row.get("goals_conceded") and team in {home, away}:
+            conceded = float(match.get("away_score") or 0) if team == home else float(match.get("home_score") or 0)
+        saves = value("saves")
+        defensive_actions = sum(value(key) for key in ("tackles", "interceptions", "clearances", "recoveries"))
+        # Known bug fix (see wc-screen-specs-matches-and-detail memory): a keeper
+        # must be judged on saves/clean-sheet/goals conceded, not passes — passes
+        # stays a capped minor complement, not the core of the score.
+        score = saves * 6.0 + min(defensive_actions * 0.8, 5.0) + min(value("accurate_passes") * 0.08, 3.0)
+        if conceded == 0:
+            score += 8.0
+        score -= conceded * 6.0
+        reasons = []
+        if saves:
+            reasons.append(_counted(saves, "defesa", "defesas"))
+        if conceded == 0:
+            reasons.append("sem sofrer gol")
+        elif conceded:
+            reasons.append(_counted(conceded, "gol sofrido", "gols sofridos"))
+        if defensive_actions:
+            reasons.append(_counted(defensive_actions, "ação defensiva", "ações defensivas"))
+        return {"score": round(max(0.0, score), 1), "category": "Destaque defensivo", "reasons": reasons[:3]}
+
+    goals, assists, xg, xa = value("goals"), value("assists"), value("xg"), value("xa")
+    shots_on_target, key_passes = value("shots_on_target"), value("key_passes")
+    defensive_actions = sum(value(key) for key in ("tackles", "interceptions", "clearances", "recoveries"))
+    duels = value("duels_won")
+
+    score = goals * 24.0 + assists * 18.0 + xg * 8.0 + xa * 12.0 + shots_on_target * 2.5 + key_passes * 2.0
+    if role in {"Zagueiro", "Lateral/Ala"}:
+        score += defensive_actions * 1.5 + duels * 0.7 + min(value("accurate_passes") * 0.06, 4.0)
+    elif role == "Volante/Meio-campista":
+        score += defensive_actions * 1.0 + duels * 0.6 + min(value("accurate_passes") * 0.08, 5.0)
+    else:
+        score += duels * 0.4 + value("successful_dribbles") * 0.8
+
+    candidates = [
+        (goals > 0, _counted(goals, "gol", "gols")),
+        (assists > 0, _counted(assists, "assistência", "assistências")),
+        (xg > 0, f"{_pt_decimal(xg)} xG"),
+        (xa > 0, f"{_pt_decimal(xa)} xA"),
+        (shots_on_target > 0, f"{_pt_decimal(shots_on_target)} no alvo"),
+        (key_passes > 0, _counted(key_passes, "passe para finalização", "passes para finalização")),
+        (defensive_actions > 0, _counted(defensive_actions, "ação defensiva", "ações defensivas")),
+        (duels > 0, _counted(duels, "duelo vencido", "duelos vencidos")),
+    ]
+    reasons = [label for available, label in candidates if available]
+    if goals or assists:
+        category = "Decisivo"
+    elif xg or xa or shots_on_target or key_passes:
+        category = "Destaque ofensivo"
+    elif role in {"Zagueiro", "Lateral/Ala"}:
+        category = "Destaque defensivo"
+    else:
+        category = "Destaque da partida"
+    return {"score": round(max(0.0, score), 1), "category": category, "reasons": reasons[:3]}
+
+
+def _pt_decimal(value: float, digits: int = 2) -> str:
+    """pt-BR decimal with a comma and no trailing zeros ("0,35", "2", never "0.35")."""
+    text = f"{round(float(value), digits):.{digits}f}".rstrip("0").rstrip(".")
+    return (text or "0").replace(".", ",")
+
+
+def _counted(value: float, singular: str, plural: str) -> str:
+    """"1 ação defensiva" / "3 ações defensivas": agreement for the free-text impact reasons."""
+    return f"{_pt_decimal(value)} {singular if float(value) == 1 else plural}"
+
+
+def impact_display_score(raw: Any) -> float | None:
+    """Soft knee above 85: keeps ordering but makes 100/100 rare — only an
+    exceptional raw score approaches the ceiling, instead of any 2-goal game
+    hitting a hard cap."""
+    value = _number(raw)
+    if value is None:
+        return None
+    if value <= 85.0:
+        return round(max(0.0, value), 1)
+    return round(85.0 + 15.0 * (1.0 - exp(-(value - 85.0) / 30.0)), 1)

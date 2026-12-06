@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+
+from .editions import homologated_set
 
 
 DEFAULT_EDITION = 2026
@@ -35,7 +38,7 @@ def _read_years(path: Path, column: str) -> set[int]:
     }
 
 
-def discover_editions(data_root: Path) -> list[int]:
+def discover_editions(data_root: Path, *, gold_payloads: Any | None = None) -> list[int]:
     years: set[int] = set()
     years |= _read_years(
         data_root
@@ -66,14 +69,56 @@ def discover_editions(data_root: Path) -> list[int]:
             for path in thestatsapi_root.iterdir()
             if path.is_dir() and path.name.isdigit()
         }
+    if gold_payloads is not None:
+        years |= {int(row["edition_year"]) for row in gold_payloads.known_editions()}
     return sorted(years, reverse=True)
 
 
-def edition_catalog(data_root: Path) -> dict[str, Any]:
+def _edition_meta(gold_payloads: Any | None) -> dict[int, dict[str, str]]:
+    if gold_payloads is None:
+        return {}
+    meta: dict[int, dict[str, str]] = {}
+    for row in gold_payloads.known_editions():
+        summary = row.get("summary") or {}
+        if not isinstance(summary, dict):
+            continue
+        year = int(row["edition_year"])
+        entry = {}
+        if summary.get("competition_label"):
+            entry["competition_label"] = summary["competition_label"]
+        if summary.get("gender"):
+            entry["gender"] = summary["gender"]
+        if entry:
+            meta[year] = entry
+    return meta
+
+
+def edition_catalog(
+    data_root: Path,
+    *,
+    gold_payload_repository: Any | None = None,
+    homologated: Iterable[int] | None = None,
+) -> dict[str, Any]:
     editions = []
+    allowed = homologated_set(homologated)
     fifa_root = data_root / "silver/fifa_pdf/world_cup"
     thestatsapi_root = data_root / "bronze/thestatsapi/world_cup"
-    for year in discover_editions(data_root):
+    edition_meta = _edition_meta(gold_payload_repository)
+    # Editions with a Postgres gold substrate (gold.edition_summary) but no
+    # api_payloads — every StatsBomb edition. player_detail/team_detail now
+    # have a generic implementation sourced straight from that substrate
+    # (DataService._generic_player_detail/_generic_team_detail), so profile
+    # pages work for them too, not just TheStatsAPI's 2026.
+    gold_substrate_years = (
+        {int(row["edition_year"]) for row in gold_payload_repository.known_editions()}
+        if gold_payload_repository is not None
+        else set()
+    )
+    for year in discover_editions(data_root, gold_payloads=gold_payload_repository):
+        if year not in allowed:
+            # Not homologated (see webapp/editions.py): invisible to the
+            # catalog, so every /api/editions/{year}/... route 404s for it.
+            continue
         fifa_files = list((fifa_root / str(year)).glob("*.csv"))
         is_fifa = bool(fifa_files)
         has_thestatsapi = any(
@@ -81,12 +126,13 @@ def edition_catalog(data_root: Path) -> dict[str, Any]:
                 "page=*/response.json"
             )
         )
+        has_gold_substrate = year in gold_substrate_years and not has_thestatsapi
         capabilities = {
             "overview": True,
             "competition": True,
             "teams": True,
             "players": True,
-            "profile": has_thestatsapi,
+            "profile": has_thestatsapi or has_gold_substrate,
             "matches": True,
             "shots": (not is_fifa) or has_thestatsapi,
             "xg": (not is_fifa) or has_thestatsapi,
@@ -109,8 +155,10 @@ def edition_catalog(data_root: Path) -> dict[str, Any]:
             ]
         else:
             menus = [{"id": key, "label": label} for key, label in COMMON_MENUS]
-            if capabilities["shots"]:
-                menus.append({"id": "shots", "label": "Finalizações e xG"})
+            if has_gold_substrate:
+                menus.append({"id": "profile", "label": "Perfil"})
+            # "Finalizações e xG" (menu `shots`) saiu do menu em 2026-12-05: a página mostrava uma partida
+            # isolada por vez. O endpoint /api/editions/{ano}/shots e a capability `shots` continuam.
             if capabilities["official_metrics"]:
                 menus.append(
                     {"id": "official_metrics", "label": "Métricas oficiais"}
@@ -133,6 +181,11 @@ def edition_catalog(data_root: Path) -> dict[str, Any]:
                     if is_fifa
                     else "event"
                 ),
+                "competition_label": edition_meta.get(year, {}).get("competition_label", "Copa do Mundo"),
+                # Data flag only for now — no gender filter/split in the edition
+                # selector yet (deferred until the historical archive covers
+                # both genders across every decade, not just 2019/2022/2023).
+                "gender": edition_meta.get(year, {}).get("gender", "men"),
                 "capabilities": capabilities,
                 "menus": menus,
             }

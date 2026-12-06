@@ -218,15 +218,20 @@ def _data_root(tmp_path: Path) -> Path:
     return root
 
 
-def _client(tmp_path: Path) -> TestClient:
-    return TestClient(create_app(data_root=_data_root(tmp_path), static_dir=None))
+def _client(tmp_path: Path, homologated_editions: list[int] | None = None) -> TestClient:
+    # `homologated_editions=None` = the real manifest (webapp/editions.py); pass a
+    # list only to exercise off-manifest years (e.g. the partial 1958 sample).
+    return TestClient(
+        create_app(data_root=_data_root(tmp_path), static_dir=None, homologated_editions=homologated_editions)
+    )
 
 
 def test_catalog_is_descending_and_2026_is_default(tmp_path: Path) -> None:
     payload = _client(tmp_path).get("/api/editions").json()
 
     assert payload["default_year"] == DEFAULT_EDITION == 2026
-    assert [item["year"] for item in payload["editions"]] == [2026, 2022, 1958]
+    # 1958 is on disk but not homologated (partial sample) -> invisible, never served.
+    assert [item["year"] for item in payload["editions"]] == [2026, 2022]
 
     fifa = payload["editions"][0]
     statsbomb = payload["editions"][1]
@@ -268,6 +273,36 @@ def test_health_and_edition_overviews(tmp_path: Path) -> None:
     assert overview_2026.status_code == 200
     assert overview_2026.json()["summary"]["matches"] == 1
     assert overview_2026.json()["coverage"]["partial"] is True
+
+
+def test_generic_overview_exposes_leaders_and_knockout_summary(tmp_path: Path) -> None:
+    # Regression for unifying the home/overview screen across every edition
+    # (2026-07-29 ask: 2019/2022/2023 should show the same charts as 2026) —
+    # the generic (non-2026, non-gold-cutover) overview path needed new
+    # `leaders`/`knockout_summary` fields so the same frontend components
+    # (home-ranking panels, bracket recap) that 2026's own precomputed
+    # payload already feeds can also render for these editions.
+    overview = _client(tmp_path).get("/api/editions/2022/overview").json()
+
+    assert overview["leaders"]["players"]["goals"][0]["player_name"] == "Lionel Messi"
+    assert overview["leaders"]["teams"]["xg"][0]["team_name"] == "Argentina"
+    # goals_for is the metric key the frontend's home-overview team panel
+    # reads (matches 2026's own precomputed payload shape) — the fixture's
+    # gold_team_shot_summary only has "goals", aliased onto "goals_for" by
+    # DataService._rename_gold_teams... but that alias only fires for the
+    # Postgres substrate path, not this all-parquet fixture, so it's simply
+    # absent here (graceful, same as any other missing metric).
+    assert overview["leaders"]["teams"].get("goals_for") == []
+
+    rounds = {round_["name"]: round_ for round_ in overview["knockout_summary"]["rounds"]}
+    assert "Final" in rounds
+    final_match = rounds["Final"]["matches"][0]
+    assert final_match["home"]["team_name"] == "Argentina"
+    assert final_match["away"]["team_name"] == "France"
+    assert final_match["status"] == "finished"
+    # 3-3 in regulation — a draw decided by penalties has no score-derived
+    # winner; `winner_name` intentionally stays unset rather than guessing.
+    assert final_match["winner_name"] is None
 
 
 def test_competition_teams_players_and_matches(tmp_path: Path) -> None:
@@ -406,8 +441,16 @@ def test_availability_is_separate_from_analytical_views(tmp_path: Path) -> None:
     assert all("file" not in item for item in payload["capabilities"])
 
 
+def test_catalog_with_explicit_homologation_keeps_descending_order(tmp_path: Path) -> None:
+    payload = _client(tmp_path, [2026, 2022, 1958]).get("/api/editions").json()
+
+    assert [item["year"] for item in payload["editions"]] == [2026, 2022, 1958]
+
+
 def test_history_marks_incomplete_historical_samples(tmp_path: Path) -> None:
-    payload = _client(tmp_path).get("/api/history").json()
+    # Off-manifest on purpose: the partial-coverage labeling must keep working for
+    # any edition that is served, even though 1958 itself is not homologated.
+    payload = _client(tmp_path, [2026, 2022, 1958]).get("/api/history").json()
 
     assert payload["default_year"] == 2026
     assert payload["partial_advanced_coverage"] is True
@@ -468,6 +511,13 @@ def test_static_directory_is_served_when_present(tmp_path: Path) -> None:
 
     missing_route = client.get("/dev/data-status")
     assert missing_route.status_code == 404
+    assert missing_route.json() == {"detail": "Not Found"}  # API clients keep the JSON 404
+
+    # Copy re-audit 2026-12-05: a browser that mistypes the address gets a pt-BR page, not raw JSON.
+    browser_missing = client.get("/sobre", headers={"Accept": "text/html,application/xhtml+xml"})
+    assert browser_missing.status_code == 404
+    assert "Página não encontrada" in browser_missing.text and 'href="/"' in browser_missing.text
+    assert client.get("/api/does-not-exist", headers={"Accept": "text/html"}).json() == {"detail": "Not Found"}
 
 
 def test_match_center_frontend_keeps_events_product_focused() -> None:
@@ -477,7 +527,7 @@ def test_match_center_frontend_keeps_events_product_focused() -> None:
 
     assert 'section("Momentos do jogo"' in app_js
     assert app_js.count('section("Visão geral da partida"') == 1
-    assert 'text: "Ver timeline completa"' in app_js
+    assert 'text: "Ver a linha do tempo completa"' in app_js
     assert 'goal: "Gol"' in app_js
     assert 'yellow_card: "Cartão amarelo"' in app_js
     assert 'substitution: "Substituição"' in app_js
@@ -496,7 +546,7 @@ def test_match_context_only_renders_available_referee() -> None:
     ]
 
     assert 'const referee = first(match, ["referee", "main_referee"], null);' in score_card
-    assert 'const venueCity = first(match, ["venue_city"], null);' in score_card
+    assert 'const venueCityRaw = first(match, ["venue_city"], null);' in score_card
     assert 'const stadiumLabel = stadium && venueCity ? `${stadium} · ${venueCity}` : stadium;' in score_card
     assert 'referee ? ["Árbitro", referee] : null' in score_card
     assert "Árbitro não informado" not in score_card
@@ -514,7 +564,6 @@ def test_match_center_frontend_uses_editorial_hierarchy() -> None:
     expected_order = [
         'matchCenterHero(match)',
         'section("História do jogo"',
-        'section("Top impactos da partida"',
         'section("Visão geral da partida"',
         'section("Finalizações & xG"',
         'section("Jogadores da partida"',
@@ -529,6 +578,40 @@ def test_match_center_frontend_uses_editorial_hierarchy() -> None:
     assert 'section("Métricas da partida"' not in render
     assert 'matchMoments(data.events || [], match)' in render
     assert "impact_summary" not in render[:render.index("els.view.replaceChildren")]
+
+
+def test_profile_and_compare_fetch_entities_by_internal_id_not_raw_provider_id() -> None:
+    """StatsBomb: o `player_id` bruto de um jogador pode ser IGUAL ao `player_internal_id` de outro (17 casos em
+    2018, 19 em 2022). A API resolve o número da URL como ID interno; mandar o bruto abria o corpo de outra
+    pessoa (cabeçalho Mbappé, corpo Bremer)."""
+    app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
+    assert "function apiEntityId(" in app_js
+    # every profile/compare fetch goes through it ...
+    assert app_js.count('apiEntityId(') >= 5
+    assert 'players/${encodeURIComponent(selectedId)}' not in app_js
+    assert 'teams/${encodeURIComponent(selectedId)}' not in app_js
+    assert 'fetchOne(entityId(' not in app_js
+    # ... and URL lookup tries the internal id before the raw one
+    body = app_js[app_js.index("function findByPublicId("):app_js.index("function apiEntityId(")]
+    assert body.index("row[internalKey]") < body.index("row[rawKey]")
+
+
+def test_match_overview_header_is_one_toolbar_row_with_a_separate_caption() -> None:
+    """Visão geral da partida: abas de período + legenda dos times numa só linha (antes: legenda minúscula
+    empilhada sobre abas grandes, com a nota de leitura espremida na legenda)."""
+    root = Path(__file__).parents[1] / "webapp/static"
+    app_js = (root / "app.js").read_text(encoding="utf-8")
+    styles = (root / "styles.css").read_text(encoding="utf-8")
+    block = app_js[app_js.index("function matchOverview("):app_js.index("function defensiveActions(")]
+    assert 'class: "overview-toolbar"' in block
+    assert 'class: "overview-note"' in block
+    # the hint is no longer a <small> inside the legend
+    assert 'node("small", { text: "Em faltas, cartões e PPDA' not in block
+    assert block.index("overview-toolbar") < block.index("overview-note") < block.index("content,")
+    assert ".overview-toolbar .segmented-control button" in styles
+    assert ".overview-toolbar .comparison-team-legend" in styles
+    # 2026 has no period tabs: its full-width legend with divider must survive the new wrapper
+    assert 'body.is-match-center[data-skin="2026"] .overview-toolbar { display: block' in styles
 
 
 def test_match_center_frontend_exposes_product_context_and_compact_analysis() -> None:
@@ -619,7 +702,11 @@ def test_score_pill_is_restricted_to_match_detail_hero() -> None:
     assert "background: var(--score-pill-bg)" in styles
     assert "color: var(--score-pill-fg)" in styles
     assert ".score-text {" in styles
-    assert "color: var(--score-pill-bg)" in styles
+    # 2026-12-05: fill (--score-pill-bg) and text/graphic use (--score-pill-text) are separate tokens
+    # so a skin whose fill is too dark to read on the page (2018 broadcast red) can still have
+    # legible text, strokes and focus rings. The default is the same colour, so 2026 is unchanged.
+    assert "--score-pill-text: var(--score-pill-bg);" in styles
+    assert "color: var(--score-pill-text)" in styles
 
     # the teal must stay scoped to the score pill, not leak into a general-purpose accent
     assert "--accent: var(--score-pill-bg)" not in styles
@@ -631,14 +718,18 @@ def test_score_pill_is_restricted_to_match_detail_hero() -> None:
     assert 'background: var(--wc26-teal)' in styles
     assert 'background: var(--wc26-gradient-score)' not in styles
 
-    # goal minute badges reuse the same teal token, not the green accent
-    assert 'background: var(--wc26-teal);\n  color: var(--wc26-bg);\n  box-shadow: 0 0 10px rgba(79, 191, 166' in styles
+    # goal minute badges reuse the same teal token, not the green accent.
+    # 2026-07-30: de-scoped off [data-skin="2026"] (--score-pill-bg is the
+    # shared name --wc26-teal was mapped onto) so every edition's goal-minute
+    # badge picks up its own skin's accent — same reasoning as the rest of
+    # this pass.
+    assert 'background: var(--score-pill-bg);\n  color: var(--score-pill-fg);\n  box-shadow: 0 0 10px color-mix(in srgb, var(--score-pill-text) 32%, transparent);' in styles
 
-    # the score-text component reuses the same teal token under the 2026 skin
-    assert 'body[data-skin="2026"] .score-text' in styles
+    # the score-text component reuses the same accent token, now shared across every skin
+    assert 'body .score-text' in styles
 
 
-def test_player_stats_panel_shows_opponent_unifies_timeline_and_labels_rating() -> None:
+def test_player_stats_panel_shows_opponent_and_unifies_timeline() -> None:
     root = Path(__file__).parents[1] / "webapp/static"
     app_js = (root / "app.js").read_text(encoding="utf-8")
     styles = (root / "styles.css").read_text(encoding="utf-8")
@@ -675,10 +766,9 @@ def test_player_stats_panel_shows_opponent_unifies_timeline_and_labels_rating() 
     assert 'event.get("player_out_name") == api_player_name' in service_src
     assert '"opponent_name": opponent_name' in service_src
 
-    # 4. Rating (source field) vs Perfil contextual (derived score) have distinguishing tooltips
+    # 4. Perfil contextual (derived score, no rating field anymore — see wc-player-identity-links)
     quick_metrics_body = app_js[app_js.index("function playerQuickMetrics("):app_js.index("function playerQuickMetrics(") + 500]
     assert "Perfil contextual" in quick_metrics_body and "calculado pelo produto" in quick_metrics_body
-    assert '"Rating", player.rating,' in quick_metrics_body and "fonte de dados" in quick_metrics_body
     assert "metric.title" in app_js
 
 
@@ -764,29 +854,28 @@ def test_player_modal_shot_map_is_compact_with_a_numeric_summary() -> None:
     assert "neon" not in shot_map_body.lower()
 
 
-def test_shot_breakdown_charts_are_pie_charts() -> None:
-    """"Perfil das finalizações" (Jogadores) and "Perfil coletivo" (Seleções) showed body-part/
-    shot-type breakdowns as numbered horizontal bar lists. Converted both to pie charts (the only
-    two reachable places this composition-style breakdown is shown — the benchmark-compared
-    distributionWithBenchmark() on the Profile screen is a different chart type, with a benchmark
-    overlay a pie can't represent, so it was deliberately left as a bar)."""
+def test_shot_breakdown_charts_use_donuts_for_few_labels_and_bars_for_many() -> None:
+    """Spec 011/012 (2026-07-11) had turned the body-part/shot-type breakdowns into bar lists. Phase 4
+    (2026-12-01, owner request): breakdowns with FEW labels (body part, shot result, passes right/wrong...)
+    are donuts again; the 8-label "Situação da finalização" stays a bar list — `breakdownChart()` picks per
+    label count (<= DONUT_MAX_LABELS). The benchmark-compared distribution on the Profile screen is a
+    different chart (it overlays a benchmark a donut cannot show) and stays a bar."""
     app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
     styles = (Path(__file__).parents[1] / "webapp/static/styles.css").read_text(encoding="utf-8")
 
-    assert "function pieChart(" in app_js
-    pie_chart_body = app_js[app_js.index("function pieChart("):app_js.index("function horizontalBars(")]
-    assert "Math.cos(angle)" in pie_chart_body and "Math.sin(angle)" in pie_chart_body
-    assert "pie-legend" in pie_chart_body
+    assert "function donutChart(" in app_js and "function pieChart(" not in app_js
+    donut_body = app_js[app_js.index("function donutChart("):app_js.index("function breakdownChart(")]
+    assert "Math.cos(angle)" in donut_body and "Math.sin(angle)" in donut_body
+    assert "pie-legend" in donut_body and "donut-total" in donut_body
+    assert "const DONUT_MAX_LABELS = 5" in app_js
+    chooser = app_js[app_js.index("function breakdownChart("):app_js.index("function horizontalBars(")]
+    assert "donutChart(" in chooser and "breakdownBars(" in chooser
 
     player_shot_breakdown_body = app_js[app_js.index("function playerShotBreakdown("):app_js.index("function playerCreationProfile(")]
-    # Spec 011 (2026-07-11): na tela Jogadores o breakdown virou barras
-    # horizontais com valor absoluto + percentual (breakdownBars).
-    assert 'breakdownBars(breakdowns[key], "goals"' in player_shot_breakdown_body
-    assert "pieChart(" not in player_shot_breakdown_body
+    assert 'breakdownChart(breakdowns[key], "goals"' in player_shot_breakdown_body
 
     team_collective_body = app_js[app_js.index("function teamCollectiveProfile("):app_js.index("function teamRankingExplorer(")]
-    # Spec 012 (2026-07-11): perfil coletivo também virou barras com absoluto + %.
-    assert 'breakdownBars(rows, "amount"' in team_collective_body
+    assert 'breakdownChart(rows, "amount"' in team_collective_body
     assert "team-collective-row" not in team_collective_body
     assert "team-collective-row" not in styles, "the now-unused bar-row CSS for team-collective must be removed, not left dead"
 
@@ -796,18 +885,22 @@ def test_shot_breakdown_charts_are_pie_charts() -> None:
     assert "player-distribution-bars" in benchmark_body
 
     assert ".pie-chart-wrap" in styles
-    assert ".pie-slice" in styles
-    assert "body[data-skin=\"2026\"] .breakdown-bars .player-distribution-row" in styles
+    assert ".pie-slice" in styles and ".donut-total" in styles
+    # 2026-07-30: de-scoped off [data-skin="2026"] along with the rest of the
+    # shared component styling — breakdownBars() renders on Jogadores/Seleções
+    # for every edition now, not just 2026.
+    assert "body .breakdown-bars .player-distribution-row" in styles
     assert "grid-column: 2 / 3" in styles
 
 
 def test_creation_profile_lists_sort_descending_by_metric() -> None:
-    """Regression: playerCreationProfile()'s two Top-8 lists (key_passes, accurate_crosses)
-    filtered eligible players but never sorted them before handing off to horizontalBars(), which
-    does not sort internally (it trusts the caller) — so a player with fewer key_passes could
+    """Regression: playerCreationProfile()'s Top-8 lists (key_passes, xa, crosses, progressive passes,
+    assists) filtered eligible players but never sorted them before handing off to horizontalBars(),
+    which does not sort internally (it trusts the caller) — so a player with fewer key_passes could
     appear above one with more (e.g. Haaland with 3 above Mbappé with 6)."""
     app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
-    body = app_js[app_js.index("function playerCreationProfile("):app_js.index("function playerCreationProfile(") + 700]
+    start = app_js.index("function playerCreationProfile(")
+    body = app_js[start:app_js.index("function analysisTableDisclosure(", start)]
     assert ".sort((left, right) => number(right[metric]) - number(left[metric]))" in body
     # horizontalBars() itself doesn't sort — confirms callers must pre-sort, as playerCreationProfile now does
     horizontal_bars_body = app_js[app_js.index("function horizontalBars("):app_js.index("function horizontalBars(") + 600]
@@ -818,13 +911,13 @@ def test_specs_014_and_016_pending_polish_are_reflected_in_ui() -> None:
     app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
 
     team_matchup_body = app_js[app_js.index("function teamMatchupInsights("):app_js.index("const COMPARE_TEAM_METRICS")]
-    assert "scoutingTag" in team_matchup_body
+    assert "matchupTag" in team_matchup_body
     assert '"Força"' in team_matchup_body
     assert "Fragilidade explorável" in team_matchup_body
     assert "Ponto de equilíbrio" in team_matchup_body
 
     compare_result_body = app_js[app_js.index("function compareResultView("):app_js.index("function profileCompareSelector(")]
-    assert '"Scouting do confronto"' in compare_result_body
+    assert '"Leitura do confronto"' in compare_result_body
     assert "Onde cada um pode ferir o outro" not in compare_result_body
 
     player_context_body = app_js[app_js.index("function playerContextInsights("):app_js.index("function playerContextSection(")]
@@ -858,7 +951,7 @@ def test_players_table_is_sortable_by_any_column() -> None:
     assert "sort-button" in body
     assert "sort-indicator" in body
     assert '"aria-sort"' in body
-    for key in ("player_name", "team_name", "position", "minutes_played", "goals", "assists", "xg", "xa", "shots", "defensive_actions", "rating"):
+    for key in ("player_name", "team_name", "position", "minutes_played", "goals", "assists", "xg", "xa", "shots", "defensive_actions"):
         assert f'key: "{key}"' in body
     assert 'direction: rows.length && typeof column.value(rows[0]) === "number" ? "desc" : "asc"' in body
 
@@ -898,9 +991,15 @@ def test_players_page_adds_goalkeeper_tab_qualified_toggle_and_new_charts() -> N
 
     # 6: new creation profile block mirroring the shot-breakdown two-column structure
     assert "function playerCreationProfile(" in app_js
-    creation_body = app_js[app_js.index("function playerCreationProfile("):app_js.index("function playerCreationProfile(") + 700]
+    creation_start = app_js.index("function playerCreationProfile(")
+    creation_body = app_js[creation_start:app_js.index("function analysisTableDisclosure(", creation_start)]
     assert "key_passes" in creation_body
     assert "accurate_crosses" in creation_body
+    # 2026-12-05: fills the width — up to four lists, using whichever the edition has data for
+    # (StatsBomb has no crosses, TheStatsAPI no progressive passes) instead of one half-empty card.
+    for metric in ("xa", "progressive_passes", "assists"):
+        assert f'"{metric}"' in creation_body
+    assert ".slice(0, 4)" in creation_body
     assert '"Perfil de criação"' in app_js
 
 
@@ -945,6 +1044,131 @@ def test_rankings_use_documented_alphabetical_tie_break() -> None:
 
     production_overview_body = app_js[app_js.index("function teamProductionOverview("):app_js.index("function teamCollectiveProfile(")]
     assert "rankingTieBreakName(left.team).localeCompare(rankingTieBreakName(right.team)" in production_overview_body
+
+
+def test_own_goals_are_merged_into_the_match_goal_list_for_the_opponent() -> None:
+    from webapp.data_service import DataService
+
+    match = {"home_team": "France", "away_team": "Croatia"}
+    shot_map = [
+        {"is_goal": True, "team_name": "France", "player_name": "Griezmann", "minute": 37, "period": 1, "statsbomb_xg": 0.79},
+        {"is_goal": False, "team_name": "Croatia", "player_name": "Perišić", "minute": 40, "period": 1},
+        {"is_goal": True, "team_name": "Croatia", "player_name": "Perišić", "minute": 27, "period": 1, "statsbomb_xg": 0.1},
+    ]
+    own = [{"team_name": "Croatia", "player_name": "Mandžukić", "minute": 17, "period": 1}]
+    goals = DataService._merge_own_goals(match, shot_map, own)
+    assert [goal["player_name"] for goal in goals] == ["Mandžukić", "Perišić", "Griezmann"]  # match order
+    assert goals[0]["team_name"] == "France" and goals[0]["is_own_goal"] is True and goals[0]["xg"] is None
+    assert goals[0]["minute_label"] == "18'"
+    assert all(goal["is_own_goal"] is False for goal in goals[1:])
+
+
+def test_match_subnav_drops_links_to_sections_that_were_not_rendered() -> None:
+    app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
+    body = app_js[app_js.index("function activateMatchSubnav("):app_js.index("function matchStoryPanel(")]
+    assert 'if (!document.querySelector(link.getAttribute("href"))) link.remove();' in body
+    # pruning happens before the observer is wired to the remaining sections
+    assert body.index("link.remove()") < body.index("new IntersectionObserver")
+
+
+def test_finished_edition_names_its_champion_and_the_final_does_not_eliminate() -> None:
+    """Nenhuma edição encerrada dizia quem foi a campeã, e a final aparecia como "França eliminou Croácia"."""
+    app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
+    strip = app_js[app_js.index("function homeSummaryStrip("):app_js.index("function knockoutSideNode(")]
+    assert '["Campeã", champion]' in strip
+    assert "finishedAll" in strip  # never crown anyone while matches are still pending
+    assert "lastWasFinal" in app_js and "campeã, vencendo" in app_js
+    # prefix formatting of StatsBomb decimal strings ("4.234" is not four thousand)
+    assert 'const DECIMAL_STRING = /^-?\\d+\\.\\d+$/;' in app_js
+    assert 'if (typeof value === "string" && DECIMAL_STRING.test(value)) value = Number(value);' in app_js
+
+
+def test_a11y_audit_2026_12_05_fixes_are_in_place() -> None:
+    """Foco visível global, nome acessível das linhas de partida com placar, nav sem recorte do anel, cabeçalho a 320 px."""
+    root = Path(__file__).parents[1] / "webapp/static"
+    app_js = (root / "app.js").read_text(encoding="utf-8")
+    styles = (root / "styles.css").read_text(encoding="utf-8")
+    assert '"aria-label": homeMatchRowLabel(match)' in app_js
+    assert "function scrollBehavior()" in app_js and 'behavior: "smooth"' not in app_js
+    assert '[role="tab"], [role="button"], [tabindex="0"]):focus-visible' in styles
+    assert "#primary-nav .nav-link:focus-visible" in styles and "outline-offset: -3px" in styles
+    assert ".edition-notice { white-space: normal; }" in styles  # 320 px reflow
+    # the global-focus + 320px rules must sit BEFORE the end-of-sheet 480px block
+    assert styles.index(".edition-notice { white-space: normal; }") < styles.index("@media (max-width: 480px)")
+    # influence text uses the pt-BR decimal comma
+    service = (Path(__file__).parents[1] / "webapp/data_service.py").read_text(encoding="utf-8")
+    assert '.replace(".", ",")  # pt-BR decimal comma' in service
+
+
+def test_audit_2026_12_05_second_round_ux_fixes() -> None:
+    """Segunda leva da re-auditoria (UX/a11y): gênero nas edições femininas, mata-mata legível, Home honesta sobre a
+    amostra, título/voltar, calendário sem link aninhado, filtros úteis, radar sem benchmark, abas sem dado."""
+    root = Path(__file__).parents[1] / "webapp/static"
+    app_js = (root / "app.js").read_text(encoding="utf-8")
+    styles = (root / "styles.css").read_text(encoding="utf-8")
+    # women's editions: phrase-level agreement ("Todas as jogadoras", "outra jogadora")
+    assert "function feminizePeople(" in app_js and '"todos os": "todas as"' in app_js
+    assert "agreeSingular(FEMININE_LABELS[simplified] ?? feminizePeople(simplified))" in app_js
+    # About describes every edition, not only 2026
+    assert "leitura editorial e analítica das Copas do Mundo" in app_js
+    # knockout board follows the real round count and stacks teams
+    assert 'style: `--knockout-columns:${Math.max(rounds.length, 1)}`' in app_js
+    # Home bracket says it is a sample
+    assert "Mostrando 4 de" in app_js and ".home-bracket-more" in styles
+    # titles carry edition/entity; match hero has a way back
+    assert "Perfil · ${state.year} · World Cup Analytics" in app_js
+    assert 'routeLink("← Todas as partidas", "matches"' in app_js
+    # calendar: team names are text, shootouts are shown, Status row hidden when there is only one status
+    cal = app_js[app_js.index("function matchTeamLink("):app_js.index("function matchDayBadge(")]
+    assert 'profileLink(' not in cal
+    assert "Pênaltis ${shootout}" in app_js and "statusOptions.length > 1" in app_js
+    # mobile: active competition tab revealed, Jogadores filters fold, tiny text floor
+    assert "function revealActiveTab()" in app_js and "function collapsibleFilters(" in app_js
+    assert styles.count("font-size: 8px") <= 3  # floor of 10px for UI text (flag fallback / brand / pseudo-label excepted)
+    # StatsBomb profile: radar alone, no empty benchmark label, no all-dash column
+    assert "Radar de desempenho" in app_js and "const hasOnTarget = ordered.some(" in app_js
+    assert 'Object.keys(benchmarks.metrics || {}).length ? node("small", { text: `Comparativo:' in app_js
+    # team map: no "Comparação indisponível" tab when shots-against does not exist
+    assert 'number(team.shots_against_per_game) !== null' in app_js
+    # accessible names in Portuguese + decorative flags next to names + debounced keyboard edition change
+    assert 'key_passes: "Passes para finalização", xa: "xA"' in app_js
+    assert "decorative = false" in app_js and 'flagNode(team, "flag-mini", { decorative: true })' in app_js
+    assert "editionChangeTimer" in app_js
+    assert 'body select:not(:hover):not(:focus-visible)' in styles
+
+
+def test_third_place_fixture_without_stage_name_is_not_a_group_match() -> None:
+    """O provedor nunca manda `stage_name` na disputa de 3º lugar (2026-103: matchday 50, sem group_label); o
+    default "Group Stage" a listava como "Fase de grupos" (hero, calendário e 73 jogos de grupos)."""
+    service = TheStatsApiBronzeService()
+    third = service._match_summary(
+        {"id": "mt_x", "matchday": 50, "stage_name": None, "group_label": None,
+         "home_team": {"id": "t1", "name": "France"}, "away_team": {"id": "t2", "name": "England"}},
+        {},
+    )
+    assert third["stage"] == "third_place"
+    group = service._match_summary(
+        {"id": "mt_y", "matchday": 1, "stage_name": None, "group_label": "A",
+         "home_team": {"id": "t1", "name": "Mexico"}, "away_team": {"id": "t2", "name": "South Africa"}},
+        {},
+    )
+    assert group["stage"] == "Group Stage"
+    explicit = service._match_summary(
+        {"id": "mt_z", "matchday": 40, "stage_name": "semi_final", "group_label": None,
+         "home_team": {"id": "t1", "name": "England"}, "away_team": {"id": "t2", "name": "Argentina"}},
+        {},
+    )
+    assert explicit["stage"] == "semi_final"
+
+
+def test_group_label_is_only_used_for_group_stage_matches_in_the_frontend() -> None:
+    """StatsBomb: matches de mata-mata trazem o `group_name` da seleção (final 2018 = "C"); o front mostrava
+    "Grupo C" na final. Só vale em fase de grupos."""
+    app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
+    assert "function matchGroupName(" in app_js
+    assert "if (match?.group_name) return `Grupo ${match.group_name}`" not in app_js
+    assert "match?.group_name ? groupTag(match.group_name)" not in app_js
+    assert "match.group_name === selected.group" not in app_js
 
 
 def test_team_rows_aggregate_discipline_and_stage_membership() -> None:
@@ -998,8 +1222,11 @@ def test_team_rows_aggregate_discipline_and_stage_membership() -> None:
     # otherwise every team with 0 red cards (the common, best case) would vanish from the ranking
     root = Path(__file__).parents[1] / "webapp/static"
     app_js = (root / "app.js").read_text(encoding="utf-8")
-    metric_rows_body = app_js[app_js.index("function analysisMetricRows("):app_js.index("function analysisMetricRows(") + 700]
+    metric_rows_body = app_js[app_js.index("function analysisMetricRows("):app_js.index("function analysisMetricRows(") + 1400]
     assert "definition.ascending || value !== 0" in metric_rows_body
+    # copy re-audit 2026-12-05: a missing metric (StatsBomb has no shots_against) must not rank as a "best" zero
+    assert "row.analysis_value === null" in metric_rows_body
+    assert 'if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;' in app_js
 
     # frontend: Disciplina category + Fase filter wired in
     assert '{ category: "Disciplina"' in app_js
@@ -1131,7 +1358,9 @@ def test_competition_frontend_has_group_and_knockout_product_views() -> None:
     assert "competition-group-table" in styles
     assert "best-thirds-table" in styles
     assert "knockout-board" in styles
-    assert "grid-template-columns: minmax(72px, 1fr) minmax(44px, auto) minmax(72px, 1fr)" in styles
+    # knockout cards: teams stacked (home / away) with the score on the right, so names are not cut to ~40px
+    assert 'grid-template-areas: "home score" "away score"' in styles
+    assert "repeat(var(--knockout-columns, 6)" in styles
     assert ".knockout-team .team-label > span:last-child { overflow: hidden; text-overflow: ellipsis; }" in styles
     assert ".knockout-match-line > .score-text" in styles
     assert "competition-row-qualified" in styles
@@ -1168,7 +1397,9 @@ def test_competition_uses_full_width_group_games_tooltips_and_direct_navigation(
     assert "function competitionKickoffLabel" in competition
     assert "homeMatchIsLive(match)" in competition
     assert 'return "Aguardando resultado"' in competition
-    assert 'text: "As 8 melhores seleções em 3º lugar avançam para a Fase de 32."' in competition
+    # the number of best-third slots comes from the payload (2026: 8, 2019: 4) — never hardcoded
+    assert "As ${bestThirdSlots()} melhores seleções em 3º lugar avançam para" in competition
+    assert "function bestThirdSlots" in competition and "As 8 melhores" not in competition
     assert 'text: "Critério exibido: pontos, saldo de gols e gols pró."' in competition
     assert "knockout-result-note" in competition
     assert "Mata-mata em andamento" in competition
@@ -1212,11 +1443,11 @@ def test_matches_frontend_is_a_compact_public_calendar() -> None:
     styles = (root / "styles.css").read_text(encoding="utf-8")
     matches_surface = app_js[
         app_js.index("function matchStageLabel"):
-        app_js.index("function renderShots")
+        app_js.index("function renderOfficialMetrics")
     ]
     render = app_js[
         app_js.index("function renderMatches"):
-        app_js.index("function renderShots")
+        app_js.index("function renderOfficialMetrics")
     ]
 
     for function_name in (
@@ -1250,10 +1481,15 @@ def test_matches_frontend_is_a_compact_public_calendar() -> None:
     assert "function matchStageDistribution" not in app_js
     assert 'routeTo("matches", match.match_id)' in matches_surface
     assert "row.addEventListener(\"click\"" in matches_surface, "the entire calendar row must be clickable, not just the arrow icon"
-    assert 'profileLink("team", teamId' in matches_surface
-    assert 'body[data-page="matches"][data-skin="2026"] .matches-calendar-row' in styles
-    assert 'body[data-page="matches"][data-skin="2026"] .matches-filter-bar' in styles
-    assert 'body[data-page="matches"][data-skin="2026"] .matches-filter-pills button' in styles
+    # the team names inside a calendar row are plain text now: the row is ONE link (nested <a> swallowed clicks
+    # and was an interactive-in-interactive violation — a11y audit 2026-12-05)
+    assert 'profileLink("team", teamId' not in matches_surface
+    # 2026-07-30: de-scoped from [data-skin="2026"] along with the rest of
+    # the Partidas page — it renders (and now must be styled) for every
+    # edition, not just 2026.
+    assert 'body[data-page="matches"] .matches-calendar-row' in styles
+    assert 'body[data-page="matches"] .matches-filter-bar' in styles
+    assert 'body[data-page="matches"] .matches-filter-pills button' in styles
     assert "word-break: normal" in styles
 
 
@@ -1339,12 +1575,19 @@ def test_2026_theme_uses_black_editorial_world_cup_tokens() -> None:
     # Current brand (2026-07-10): SVG logo (4-color donut + bars) and "worldcup" wordmark.
     assert 'class="brand-logo"' in index
     assert '<strong class="brand-word">worldcup</strong>' in index
-    assert '<small>Analytics · 2026</small>' in index
+    # 2026-07-30: the year text is now updated dynamically by app.js
+    # (renderCatalog) to reflect whatever edition is being viewed, not
+    # hardcoded to 2026 — the id is the stable contract, static markup is
+    # just the pre-JS default.
+    assert '<small id="brand-year">Analytics · 2026</small>' in index
     assert "Central analítica" not in index
-    assert 'body[data-skin="2026"] .match-score-card' in styles
-    assert 'body[data-skin="2026"] .impact-card' in styles
-    assert 'body[data-skin="2026"] .player-metrics-table tbody tr.is-selected' in styles
-    assert 'body[data-skin="2026"] .event-goal .event-icon' in styles
+    # 2026-07-30: de-scoped along with the rest of the shared card styling —
+    # match-score-card renders on every edition, not just 2026.
+    assert 'body .match-score-card' in styles
+    # 2026-07-30: impact_score/rating cut entirely (see wc-player-identity-links) —
+    # .impact-card/.impact-inline-score no longer exist anywhere, not even 2026-scoped.
+    assert 'body .player-metrics-table tbody tr.is-selected' in styles
+    assert 'body .event-goal .event-icon' in styles
     assert "@media (prefers-reduced-motion: reduce)" in styles
 
 
@@ -1369,11 +1612,13 @@ def test_2026_skin_uses_color_as_a_controlled_editorial_accent() -> None:
     ):
         assert token in skin
 
-    assert 'body[data-skin="2026"] .nav-link[aria-current="page"]' in skin
+    # 2026-07-30: nav-link/xg-point/event-icon de-scoped to universal `body`
+    # selectors — they render identically on every edition now, only the
+    # color tokens they reference (--accent etc.) vary per skin.
+    assert 'body .nav-link[aria-current="page"]' in skin
     assert 'body[data-skin="2026"] .score' in skin
-    assert 'body[data-skin="2026"] .impact-inline-score' in skin
-    assert 'body[data-skin="2026"] .xg-point.is-goal' in skin
-    assert 'body[data-skin="2026"] .event-var .event-icon' in skin
+    assert 'body .xg-point.is-goal' in skin
+    assert 'body .event-var .event-icon' in skin
     assert "font-family: var(--wc26-display-font);" in skin
     assert "font-stretch: normal;" in skin
     assert "-webkit-text-stroke: var(--wc26-display-stroke) currentColor;" in skin
@@ -1399,7 +1644,8 @@ def test_match_center_has_full_width_score_and_pointed_chart_goals() -> None:
         app_js.index("function matchSubnav")
     ]
 
-    assert 'node("h1"' not in hero
+    # the hero is a score card, not a headline: its only h1 is the screen-reader-only one
+    assert hero.count('node("h1"') == 1 and 'node("h1", { class: "sr-only"' in hero
     assert "starPoints(" in app_js
     assert 'class: `xg-point team-${teamIndex % 2} is-goal`' in app_js
     assert "xG final" in app_js
@@ -1418,7 +1664,7 @@ def test_match_subnav_uses_internal_hashes_without_legacy_routing() -> None:
     assert "state.pathname === `${location.pathname}${location.search}`" in app_js
     assert ".match-subnav { position: sticky; z-index: 8; top: 0; display: flex; width: 100%;" in styles
     assert ".xg-point { fill: var(--team-color, var(--accent)); stroke: #fff;" in styles
-    assert 'body[data-skin="2026"] .xg-point.is-goal' in styles
+    assert 'body .xg-point.is-goal' in styles
 
 
 def test_lineup_omits_missing_jersey_number_instead_of_a_placeholder_dash() -> None:
@@ -1456,7 +1702,6 @@ def test_match_players_and_shots_are_fully_interactive() -> None:
     assert "lineup-player-substitution" not in styles
     assert "function openPlayerModal" in app_js
     assert "function makePlayerSurfaceInteractive" in app_js
-    assert "impactPanel(data.player_impacts, data.players || [])" in app_js
     assert "lineupPanel(data.lineups?.home, data.players || [], data.events || [])" in app_js
     assert "is-player-interactive" in styles
     assert "showModal" in app_js
@@ -1553,7 +1798,7 @@ def test_analytical_pages_separate_overviews_from_individual_profiles() -> None:
         assert f'"{label_text}"' in app_js
     assert "scatter-reference-line" in app_js
     assert "function scatterEntityMarker" in app_js
-    assert 'kind: "player"' in app_js
+    assert 'entity: "player"' in app_js
     assert 'kind: "team"' in app_js
     assert "scatter-marker-image" in app_js
     assert "scatter-marker-hitbox" in app_js
@@ -1615,7 +1860,9 @@ def test_analytical_pages_separate_overviews_from_individual_profiles() -> None:
     assert "creationHost" not in players_render
     assert "volumeHost" not in players_render
     assert 'minMinutes: 90, minShots: 3, minGames: 1' in app_js
-    assert 'body[data-page="players"][data-skin="2026"] .page-head' in styles
+    # .page-head sizing generalized to all editions (2026-07-30): only color/skin
+    # differs by edition now, structural page-head rules are page-scoped only.
+    assert 'body[data-page="players"] .page-head' in styles
     assert ".player-editorial-highlights" in styles
     assert ".player-comparison-switch" in styles
     assert 'section("Destaques da edição"' in teams_experience
@@ -1625,15 +1872,16 @@ def test_analytical_pages_separate_overviews_from_individual_profiles() -> None:
     assert "efficiencyHost" not in teams_experience
     assert "volumeHost" not in teams_experience
     assert "possessionHost" not in teams_experience
-    assert 'body[data-page="teams"][data-skin="2026"] .page-head' in styles
+    assert 'body[data-page="teams"] .page-head' in styles
     assert ".team-editorial-highlights" in styles
     assert ".team-comparison-map" in styles
     assert ".team-collective-profile" in styles
-    assert 'body[data-page="teams"][data-skin="2026"] .team-collective-panel .breakdown-bars' in styles
-    assert 'body[data-page="teams"][data-skin="2026"] .team-collective-panel .player-distribution-track' in styles
+    assert 'body[data-page="teams"] .team-collective-panel .breakdown-bars' in styles
+    assert 'body[data-page="teams"] .team-collective-panel .player-distribution-track' in styles
     assert "--wc26-body-font:" in styles
     assert "meta instanceof Node" in app_js
-    assert 'body[data-skin="2026"] .home-ranking-entity,' in styles
+    # de-scoped 2026-07-30: name/flag alignment must render for every edition, not just 2026.
+    assert 'body .home-ranking-entity,' in styles
     for selector in (
         ".players-control-panel", ".players-analysis-layout",
         ".players-overview-table", ".teams-analysis-layout",
@@ -1770,7 +2018,6 @@ def test_player_detail_aggregates_metrics_and_supports_contexts(monkeypatch) -> 
     assert full["summary"]["accurate_passes"] == 26
     assert full["summary"]["pass_accuracy"] == 86.7
     assert full["summary"]["games"] == 2
-    assert full["summary"]["rating"] == 7.75
     assert full["benchmarks"]["label"] == "Média dos atacantes"
     assert full["benchmarks"]["metrics"]["xg"]["sample_size"] == 2
     assert [axis["axis"] for axis in full["benchmark_radar"]] == [axis["axis"] for axis in full["radar"]]
@@ -1791,8 +2038,8 @@ def test_player_surfaces_use_resolved_positions_without_internal_diagnostics() -
 
     assert "function resolvedPlayerPosition" in app_js
     assert "inferred_positions" in app_js
-    assert '"Grupo bruto"' in app_js
-    assert '"Posição inferida"' in app_js
+    assert '"Grupo de posição"' in app_js
+    assert '"Posição"' in app_js
     assert "role_confidence" not in app_js
     assert "role_source" not in app_js
 
@@ -1855,16 +2102,17 @@ def test_history_link_is_removed_but_about_link_remains() -> None:
     assert 'href: "/about", text: "Sobre"' in render_nav_body
 
 
-def test_edition_select_is_disabled_with_a_single_edition() -> None:
-    """Regression: the edition <select> let the user pick a year even though only 2026 has data —
-    switching would silently break. Disabled it directly in the markup (JS only repopulates the
-    <option> children on load, never touches the disabled attribute, so it stays disabled)."""
+def test_edition_select_is_enabled_now_that_multiple_editions_have_data() -> None:
+    """2019/2022/2023 (StatsBomb) joined 2026 (TheStatsAPI) with real gold data
+    (see src/statsbomb/serving.py) — the edition <select> used to ship
+    hardcoded `disabled` in the markup because only 2026 had anything behind
+    it. renderCatalog() in app.js already repopulates the <option> children
+    from /api/editions dynamically; it just needed the markup's `disabled`
+    removed to actually let the user switch."""
     index_html = (Path(__file__).parents[1] / "webapp/static/index.html").read_text(encoding="utf-8")
-    styles = (Path(__file__).parents[1] / "webapp/static/styles.css").read_text(encoding="utf-8")
 
     select_tag = index_html[index_html.index('<select id="edition-select"'):index_html.index("</select>")]
-    assert "disabled" in select_tag
-    assert "select:disabled" in styles
+    assert "disabled" not in select_tag
 
 
 def test_ui_ux_audit_hero_titles_and_status_vocabulary() -> None:
@@ -1877,9 +2125,15 @@ def test_ui_ux_audit_hero_titles_and_status_vocabulary() -> None:
     styles = (Path(__file__).parents[1] / "webapp/static/styles.css").read_text(encoding="utf-8")
     app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
 
-    assert 'body[data-page="profile"][data-skin="2026"] .page-head h1,\nbody[data-page="about"][data-skin="2026"] .page-head h1 {' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .page-head h1 { font-size: 42px; }' in styles
-    assert 'body[data-page="profile"][data-skin="2026"] .page-head h1,\n  body[data-page="about"][data-skin="2026"] .page-head h1 { font-size: 42px; }' in styles
+    # De-scoped 2026-07-30: the Perfil page now renders for every edition with a
+    # gold substrate (StatsBomb included, see DataService._generic_profiles), so
+    # this hero sizing rule applies universally, not just to 2026's skin.
+    assert 'body[data-page="profile"] .page-head h1,\nbody[data-page="about"] .page-head h1 {' in styles
+    # De-scoped 2026-07-30 along with the rest of the home-page components
+    # (see test_2026_home_is_a_compact_editorial_match_center) — the mobile
+    # hero size reduction now applies to every edition's overview page.
+    assert 'body[data-page="overview"] .page-head h1 { font-size: 42px; }' in styles
+    assert 'body[data-page="profile"] .page-head h1,\n  body[data-page="about"] .page-head h1 { font-size: 42px; }' in styles
 
     assert "function homeMatchStatus" not in app_js
     home_bracket_body = app_js[app_js.index("function homeBracketMatch("):app_js.index("function homePulse(")]
@@ -1962,7 +2216,10 @@ def test_ui_ux_audit_accessibility_and_dead_code_cleanup() -> None:
     assert app_js.count("attachTabListKeyNav(node(") >= 10
 
     assert "outline: 2px solid var(--accent); outline-offset: -2px;" in styles
-    assert "outline: 2px solid var(--wc26-teal);" in styles
+    # De-scoped 2026-07-30 (Partidas page) — --wc26-teal mapped onto the
+    # shared --score-pill-bg variable so every edition gets a themed focus
+    # outline, not just 2026.
+    assert "outline: 2px solid var(--score-pill-text);" in styles
 
     for dead_function in ("playerAnalysisExperience", "teamOverviewTable", "analysisRankingExplorer"):
         assert f"function {dead_function}" not in app_js
@@ -2017,9 +2274,11 @@ def test_world_cup_2026_design_system_contracts_are_global() -> None:
         ".segmented-control button:focus-visible",
         ".section-tabs button:focus-visible",
         ".action-link:focus-visible",
-        'body[data-skin="2026"] .segmented-control button:focus-visible',
-        'body[data-skin="2026"] .section-tabs button:focus-visible',
-        'body[data-skin="2026"] .metric-label[data-tooltip]',
+        # 2026-07-30: de-scoped to universal `body` selectors — these a11y/tooltip
+        # contracts are truly global now, not just reasserted per-skin.
+        'body .segmented-control button:focus-visible',
+        'body .section-tabs button:focus-visible',
+        'body .metric-label[data-tooltip]',
     ):
         assert css_contract in styles
 
@@ -2053,12 +2312,20 @@ def test_2026_home_is_a_compact_editorial_match_center() -> None:
         assert f"function {function_name}" in app_js
 
     for heading in (
-        "Pulso da Copa",
         "Caminho do mata-mata",
         "Líderes da Copa",
-        "Explorar estatísticas",
     ):
         assert heading in overview
+    # 2026-07-30: the home page was standardized across every edition (only
+    # the color skin should differ) — "Pulso da Copa" (live tournament
+    # pulse) and "Explorar estatísticas" (discoveries/curiosities) have no
+    # equivalent for the StatsBomb-backed editions without building a second
+    # payload machine, so both were dropped from the render call entirely
+    # rather than kept 2026-exclusive. The helper functions themselves
+    # (`homePulse`, `homeDiscoveryLab`, etc.) stay defined/unused in case a
+    # future in-progress edition needs them again.
+    assert 'section("Pulso da Copa"' not in overview
+    assert 'section("Explorar estatísticas"' not in overview
 
     assert "home-summary-strip" in app_js
     # The stale pulse headline ("N vagas nas oitavas...") was removed on 2026-07-09:
@@ -2072,9 +2339,9 @@ def test_2026_home_is_a_compact_editorial_match_center() -> None:
         assert f'"{tab}"' in overview
     assert "flagNode" in overview
     assert "openMatchQuickView" in overview
-    assert "data.pulse" in overview
+    assert "data.pulse" not in overview
     assert "data.knockout_summary" in overview
-    assert "data.discoveries" in overview
+    assert "data.discoveries" not in overview
     assert "const fragment = document.createDocumentFragment();" in overview
     assert "dashboardShell(" not in overview
     assert "score-grid" not in overview
@@ -2098,13 +2365,20 @@ def test_2026_home_is_a_compact_editorial_match_center() -> None:
         )
     )
 
-    assert 'body[data-page="overview"][data-skin="2026"] .home-summary-strip' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .home-match-row' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .home-ranking-panel' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .home-pulse' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .home-bracket-summary' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .discovery-category-grid' in styles
-    assert 'body[data-page="overview"][data-skin="2026"] .discovery-category-card' in styles
+    # 2026-07-30: these home-page component rules were de-scoped from
+    # `[data-skin="2026"]` to plain `[data-page="overview"]` — they render
+    # for every edition now (2019/2022/2023 too), not just 2026, so their
+    # layout must apply universally; only the color values (already ported
+    # to the shared --surface/--ink/--accent/etc. variables) still vary per
+    # skin. See src/statsbomb/serving.py's module docstring and the
+    # 2026-07-29 spec.md addendum for why the render call became shared.
+    assert 'body[data-page="overview"] .home-summary-strip' in styles
+    assert 'body[data-page="overview"] .home-match-row' in styles
+    assert 'body[data-page="overview"] .home-ranking-panel' in styles
+    assert 'body[data-page="overview"] .home-pulse' in styles
+    assert 'body[data-page="overview"] .home-bracket-summary' in styles
+    assert 'body[data-page="overview"] .discovery-category-grid' in styles
+    assert 'body[data-page="overview"] .discovery-category-card' in styles
     discovery = app_js[
         app_js.index("function homeDiscoveryLab"):
         app_js.index("function homeHighlights")
@@ -2141,7 +2415,7 @@ def test_home_summary_replaces_pipeline_counts_with_narrative_metrics() -> None:
     app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
     summary_strip = app_js[app_js.index("function homeSummaryStrip"):app_js.index("function knockoutSideNode")]
     assert '"Conversão média"' in summary_strip
-    assert '"Clean sheets"' in summary_strip
+    assert '"Jogos sem sofrer gols"' in summary_strip
     assert '"Partidas"' not in summary_strip
     assert '"Encerrados"' not in summary_strip
     assert "summary.shot_conversion" in summary_strip
@@ -2165,17 +2439,18 @@ def test_home_agenda_placeholder_matches_use_ellipsis_not_overlap() -> None:
 def test_home_summary_cards_stay_neutral_and_bracket_avoids_score_duplication() -> None:
     """Regression: "Resumo da edição" metric cards (Partidas, Encerrados, Gols...) had a
     per-item colored top border (nth-child rainbow) even though they're neutral metric
-    categories, not competition groups with their own identity. And "Caminho do mata-mata"
-    duplicated the exact score already shown by "Quem avançou" for the same recently-decided
-    matches — it must stay purely structural (matchup + kickoff time/status)."""
+    categories, not competition groups with their own identity. "Caminho do mata-mata" used to
+    stay purely structural (no score) to avoid repeating "Quem avançou"; since 2026-12-05 a
+    FINISHED match shows its score in the middle (a bare "Encerrado" on every row of a past
+    Copa said nothing) — as plain score text, never the hero-only score pill."""
     styles = (Path(__file__).parents[1] / "webapp/static/styles.css").read_text(encoding="utf-8")
     app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
 
     assert "home-summary-metric:nth-child" not in styles
 
     bracket_match = app_js[app_js.index("function homeBracketMatch("):app_js.index("function homePulse(")]
-    assert "scorePill" not in bracket_match
-    assert "hasScore" not in bracket_match
+    assert "scorePill" not in bracket_match  # the pill stays reserved for the match hero
+    assert "scoreText(" in bracket_match
     assert "home-bracket-center" in bracket_match
 
 
@@ -2188,7 +2463,7 @@ def test_competition_group_cards_get_a_stable_per_group_color() -> None:
     styles = (Path(__file__).parents[1] / "webapp/static/styles.css").read_text(encoding="utf-8")
 
     assert "function groupTag(" in app_js
-    assert 'groupTag(match.group_name)' in app_js  # Partidas calendar row
+    assert 'groupTag(matchGroupName(match))' in app_js  # Partidas calendar row (stage-aware since 2026-12-05)
     assert 'groupTag(team.group_name)' in app_js  # Melhores Terceiros table
 
     assert '"data-group": group.name' in app_js  # competition group card carries the same hook
@@ -2197,7 +2472,12 @@ def test_competition_group_cards_get_a_stable_per_group_color() -> None:
         assert f"--group-color-{letter.lower()}:" in styles
         assert f'[data-group="{letter}"]' in styles
 
-    assert ".competition-group-card { --group-color: var(--line); min-width: 0; overflow: hidden; border: 6px solid var(--group-color);" in styles
+    # 2026-07-30: the rainbow group-color-a..l palette is 2026-only now (its
+    # 12-group format is what it was built for); every other edition's group
+    # outline defaults to the theme's own ink color instead.
+    assert ".competition-group-card { --group-color: var(--ink); min-width: 0; overflow: hidden; border: 6px solid var(--group-color);" in styles
+    for letter in "ABCDEFGHIJKL":
+        assert f'body[data-skin="2026"] .competition-group-card[data-group="{letter}"]' in styles
     assert ".group-tag {" in styles
 
 
@@ -2783,69 +3063,6 @@ def test_knockout_resolved_matches_fixes_a_lagging_placeholder() -> None:
     }
 
 
-def test_merge_player_rows_resolves_club_of_origin_from_earliest_match() -> None:
-    """The provider tags each player_stats row with club_team_id, its live club affiliation
-    at fetch time — not a stable "called up from" club. A real mid-tournament transfer (e.g.
-    Marc Cucurella, Chelsea -> Real Madrid in July 2026) shows up as a clean split across his
-    match rows. Since the summer transfer window only opens in July and the World Cup group
-    stage always starts in June, the player's chronologically EARLIEST match is guaranteed to
-    predate any transfer — so club_team_id must be resolved from that row, regardless of input
-    order or which rows count as "active" for stat purposes."""
-    rows = [
-        {"player_id": "cucurella", "player_name": "Marc Cucurella", "team_id": "esp", "club_team_id": "tm_73673", "minutes_played": 90, "played": True, "_match_date": "2026-07-10"},
-        {"player_id": "cucurella", "player_name": "Marc Cucurella", "team_id": "esp", "club_team_id": "tm_8531", "minutes_played": 90, "played": True, "_match_date": "2026-06-15"},
-        {"player_id": "cucurella", "player_name": "Marc Cucurella", "team_id": "esp", "club_team_id": "tm_73673", "minutes_played": 90, "played": True, "_match_date": "2026-07-14"},
-    ]
-
-    merged = TheStatsApiBronzeService._merge_player_rows(rows)
-
-    assert merged["club_team_id"] == "tm_8531"
-    assert "_match_date" not in merged
-
-
-def test_aggregate_players_resolves_club_name_and_players_by_club(tmp_path: Path) -> None:
-    """End-to-end: _aggregate_players resolves club_team_id (earliest match) to a human
-    club_name via the new /football/teams/{team_id} bronze ingestion, and players_by_club
-    groups the resolved names — never raw club_team_id — into a ranked count."""
-    root = tmp_path / "data"
-    _write_json(
-        root, "bronze/thestatsapi/world_cup/2026/club_teams/team_id=tm_8531/response.json",
-        {"data": {"id": "tm_8531", "name": "Chelsea"}},
-    )
-    _write_json(
-        root, "bronze/thestatsapi/world_cup/2026/club_teams/team_id=tm_73673/response.json",
-        {"data": {"id": "tm_73673", "name": "Real Madrid"}},
-    )
-    service = TheStatsApiBronzeService(data_root=root)
-    details = [
-        {
-            "match": {"match_id": "m1", "match_date": "2026-06-15"},
-            "players": [{"player_id": "cucurella", "player_name": "Marc Cucurella", "team_id": "esp", "club_team_id": "tm_8531", "minutes_played": 90, "played": True}],
-            "shot_map": [],
-        },
-        {
-            "match": {"match_id": "m2", "match_date": "2026-07-10"},
-            "players": [{"player_id": "cucurella", "player_name": "Marc Cucurella", "team_id": "esp", "club_team_id": "tm_73673", "minutes_played": 90, "played": True}],
-            "shot_map": [],
-        },
-        {
-            "match": {"match_id": "m3", "match_date": "2026-06-16"},
-            "players": [{"player_id": "pedri", "player_name": "Pedri", "team_id": "esp", "club_team_id": "tm_8531", "minutes_played": 90, "played": True}],
-            "shot_map": [],
-        },
-    ]
-
-    players = service._aggregate_players(details, 2026)
-
-    cucurella = next(row for row in players if row["player_id"] == "cucurella")
-    assert cucurella["club_team_id"] == "tm_8531"
-    assert cucurella["club_name"] == "Chelsea"  # not Real Madrid, despite the July transfer
-
-    by_club = service.players_by_club(players)
-    assert {"club_name": "Chelsea", "players": 2} in by_club
-    assert {"club_name": "Real Madrid", "players": 0} not in by_club
-
-
 def test_knockout_bracket_orders_matches_by_bracket_lineage_not_kickoff_date() -> None:
     """Regression: the bracket columns on Competição were sorted by kickoff date within each
     round, so a match's actual bracket neighbours (the pair that shares its next-round slot)
@@ -3089,7 +3306,7 @@ def test_match_story_consolidates_repeated_scorer_minutes() -> None:
             {"minute": 54, "player_name": "Julián Álvarez", "team_name": "Argentina", "is_goal": True, "xg": 0.5},
         ],
     )
-    assert any(line == "Os gols foram marcados por Julián Álvarez, aos 9' e 54'." for line in consolidated)
+    assert any(line == "Os gols foram marcados por Julián Álvarez aos 9' e 54'." for line in consolidated)
     assert not any(line.count("Álvarez") > 1 for line in consolidated)
 
     mixed = TheStatsApiBronzeService._match_story(
@@ -3104,44 +3321,98 @@ def test_match_story_consolidates_repeated_scorer_minutes() -> None:
     assert any("Julián Álvarez aos 9' e Lionel Messi aos 40'" in line for line in mixed)
 
 
-def test_match_impact_prioritizes_decisive_actions_over_goalkeeper_distribution() -> None:
-    match = {
-        "home_team": "Mexico",
-        "away_team": "South Africa",
-        "home_score": 2,
-        "away_score": 0,
-    }
-    scorer = {
-        "player_name": "Raúl Jiménez",
-        "team_name": "Mexico",
-        "macroposition": "Centroavante",
-        "rating": 7.93,
-        "goals": 1,
-        "xg": 0.81,
-        "shots": 4,
-        "shots_on_target": 2,
-        "key_passes": 2,
-        "duels_won": 6,
-    }
-    defeated_keeper = {
-        "player_name": "Ronwen Williams",
-        "team_name": "South Africa",
-        "macroposition": "Goleiro",
-        "rating": 6.58,
-        "saves": 2,
-        "accurate_passes": 28,
-        "passes": 40,
-        "clearances": 3,
-    }
+def test_copy_reaudit_2026_12_05_frontend_guards() -> None:
+    """Copy re-audit 2026-12-05 (pt-BR wording and false data): guards that cannot be exercised without a browser."""
+    root = Path(__file__).parents[1] / "webapp/static"
+    app_js = (root / "app.js").read_text(encoding="utf-8")
+    index_html = (root / "index.html").read_text(encoding="utf-8")
 
-    scorer_impact = TheStatsApiBronzeService._match_impact(scorer, match)
-    keeper_impact = TheStatsApiBronzeService._match_impact(defeated_keeper, match)
+    # A: the optional blocks of the 2026 match player card are filtered (replaceChildren(null) printed "null").
+    draw_detail = app_js[app_js.index("function drawDetail() {\n      const actionMap"):]
+    draw_detail = draw_detail[: draw_detail.index("function drawRows()")]
+    assert "].filter(Boolean));" in draw_detail and "detail.replaceChildren(...[" in draw_detail
+    # A: "Campanhas espelhadas" needs shared radar axes; with none, the verdict contradicted the radar message.
+    assert "else if (shared.length >= 3) insights.push({" in app_js
+    # M1: singular agreement also reaches tooltips/SVG labels, and covers "ações", "vitórias", "cobranças de pênalti"...
+    for noun in ('"ações defensivas": "ação defensiva"', '"vitórias": "vitória"', '"cobranças de pênalti": "cobrança de pênalti"', '"gols marcados": "gol marcado"'):
+        assert noun in app_js
+    assert 'key === "title") element.title = localizeLabel' in app_js
+    assert "const content = typeof rawContent === \"string\" ? localizeLabel(rawContent) : rawContent;" in app_js
+    # M2/M3: no English leftovers or back-stage labels in the visible text.
+    for leftover in ("Scouting", "scouting", "Counterpress\"", "Clean sheets\"", "Scatter indisponível", "timeline completa", "Min. minutos", "Grupo bruto", "Posição inferida", "no contrato", "Gols - xG"):
+        assert leftover not in app_js, leftover
+    assert '"Dados: TheStatsAPI. Créditos, fontes e metodologia na página "' in app_js
+    assert '"Kick Off"' not in app_js and '"kick off": "Saída de bola"' in app_js
+    assert '"Mexico City": "Cidade do México"' in app_js
+    # M5: possession carries its unit in the match comparison.
+    assert 'row.metric === "ball_possession"' in app_js
+    # Low: static shell title no longer pins the year, one empty-state message in the profile selectors.
+    assert "<title>World Cup Analytics</title>" in index_html
+    assert 'text: "Selecione um jogador para ver o perfil individual."' not in app_js
 
-    assert scorer_impact["score"] > keeper_impact["score"]
-    assert scorer_impact["category"] == "Decisivo"
-    assert "1 gol" in scorer_impact["reasons"]
-    assert keeper_impact["category"] == "Destaque defensivo"
-    assert all("passes certos" not in reason for reason in keeper_impact["reasons"])
+
+def test_dataviz_reaudit_2026_12_05_frontend_guards() -> None:
+    """Dataviz re-audit 2026-12-05: guards for the chart layout fixes that need a browser to see."""
+    root = Path(__file__).parents[1] / "webapp/static"
+    app_js = (root / "app.js").read_text(encoding="utf-8")
+    styles = (root / "styles.css").read_text(encoding="utf-8")
+
+    # A1/A2/M1/M2: scatters and the other time/xG charts share one geometry and "nice" (1-2-2,5-5) tick scales.
+    for helper in ("function scatterGeometry(", "function niceStep(", "function niceDomain(", "function scatterFrame(", "function scatterAxisTitles("):
+        assert helper in app_js, helper
+    assert "tight: possession" in app_js  # posse x precisão não parte de zero
+    assert app_js.count("scatterGeometry(") >= 6  # scatters, xG flow, momentum, team match log
+    # A3: radar keeps long axis labels inside the card and the text alternative on its own row.
+    assert "const sideMargin = large ? 64 : 54;" in app_js
+    assert ".radar-wrap > .chart-text-alternative { flex: 1 0 100%;" in styles
+    # A5: knockout columns follow the real bracket (feeder order) instead of the kickoff order; the 6-column board fits 1440.
+    assert "function bracketOrderedRounds(" in app_js and "bracketOrderedRounds(knockout.rounds || [])" in app_js
+    assert "minmax(196px, 1fr)" in styles and "* 204px" in styles
+    assert 'verdict = /^final$/i.test(String(round?.name || "").trim()) ? "campeã"' in app_js
+    # A4/M4: the screen says why two goal/xG tallies differ and when the score has goals the shot charts cannot draw.
+    assert "o mapa abaixo soma as" in app_js and "function goalsDrawnNote(" in app_js
+    # M3: minute ticks every 15 (30 on phones) and staggered goal labels.
+    assert "function minuteAxis(" in app_js and "placedLabels" in app_js
+    # M10: every bar of a list starts on the same x (subgrid), the production list has a fixed value column.
+    assert "grid-template-columns: subgrid" in styles
+    # M6: the pressure PNG no longer prints the English team name; the captions are translated HTML.
+    pressure_py = (Path(__file__).parents[1] / "webapp/pressure_map.py").read_text(encoding="utf-8")
+    assert "set_title" not in pressure_py and "pressure-map-captions" in app_js
+    # M8/M9/M5: goal stars keep the team colour, penalties carry a glyph, pass-network nodes carry a surname.
+    assert "paint-order: stroke fill" in styles and "penalty-glyph" in app_js and "network-node-label" in app_js
+
+
+def test_match_story_lists_every_goal_and_does_not_contradict_itself() -> None:
+    """Copy re-audit 2026-12-05: the story capped the scorers at 3 (dropping goals of a 5-goal game) and said a
+    team "finalizou mais ... com 3 chutes no alvo contra 6"."""
+    shots = [
+        {"minute": minute, "player_name": name, "team_name": "Argentina", "is_goal": True, "xg": 0.3}
+        for minute, name in [(9, "Julián Álvarez"), (28, "Lionel Messi"), (38, "Enzo Fernández"), (59, "Lautaro Martínez"), (80, "Julián Álvarez")]
+    ]
+    stats = [
+        {"metric": "total_shots", "Argentina": 15, "Chile": 8},
+        {"metric": "shots_on_target", "Argentina": 3, "Chile": 6},
+        {"metric": "ball_recoveries", "Argentina": 30, "Chile": 30},
+    ]
+    story = TheStatsApiBronzeService._match_story({"home_team": "Argentina", "away_team": "Chile"}, stats, [], shots)
+    goals_line = next(line for line in story if line.startswith("Os gols foram marcados por"))
+    for name in ("Julián Álvarez aos 9' e 80'", "Lionel Messi aos 28'", "Enzo Fernández aos 38'", "Lautaro Martínez aos 59'"):
+        assert name in goals_line
+    assert goals_line.endswith("aos 59'.") and " e Lautaro" in goals_line
+    shots_line = next(line for line in story if "finalizou mais" in line)
+    assert shots_line == "Argentina finalizou mais: 15 a 8, embora tenha acertado menos o alvo (3 a 6)."
+    assert not any("respiro" in line for line in story)
+    assert not any("recuperou mais bolas" in line for line in story)  # tied: nothing to say
+
+
+def test_match_impact_reasons_use_pt_br_decimals_and_singular() -> None:
+    from webapp.player_analytics import _counted, _pt_decimal
+
+    assert _pt_decimal(0.35) == "0,35"
+    assert _pt_decimal(2.0) == "2"
+    assert _pt_decimal(0.681) == "0,68"
+    assert _counted(1, "ação defensiva", "ações defensivas") == "1 ação defensiva"
+    assert _counted(3, "ação defensiva", "ações defensivas") == "3 ações defensivas"
 
 
 def test_apply_position_inference_is_shared_between_match_detail_and_reference_pool() -> None:
@@ -3763,9 +4034,8 @@ def test_thestatsapi_opening_match_sample_feeds_web_contract(
     assert payload["comparison_bars"][0]["home_pct"] == 100.0
     assert payload["match_story"][0] == "Mexico controlou a criação: 1,46 xG contra 0,07."
     assert payload["match_story"][1] == "A equipe também finalizou mais: 14 a 5."
-    assert payload["player_impacts"][0]["player_name"] == "Raul"
-    assert payload["player_impacts"][0]["radar"][0]["axis"] == "Ataque"
-    assert payload["players"][0]["impact_score"] > 0
+    assert payload["players"][0]["radar"][0]["axis"] == "Ataque"
+    assert payload["players"][0]["profile_score"] > 0
     assert payload["players"][0]["macroposition"] == "Centroavante"
     assert payload["players"][0]["api_position_group"] == "Atacante"
     assert payload["players"][0]["inferred_role"] == "Centroavante"
@@ -3876,3 +4146,214 @@ def test_thestatsapi_official_standings_take_precedence_over_fixture_projection(
         }
     ]
     assert payload["groups"][0]["matches"][0]["match_id"] == "mt_1"
+
+
+def test_phase4_position_heat_map_and_player_match_views_exist() -> None:
+    """Phase 4 (owner request, 2026-12-01): pitch heat map of every position, action heat map and a detailed
+    breakdown for one player in one match."""
+    app_js = (Path(__file__).parents[1] / "webapp/static/app.js").read_text(encoding="utf-8")
+    styles = (Path(__file__).parents[1] / "webapp/static/styles.css").read_text(encoding="utf-8")
+
+    zones = app_js[app_js.index("const POSITION_ZONES"):app_js.index("function positionZoneId(")]
+    for zone in ("gol", "zag", "le", "ld", "alae", "alad", "vol", "mc", "mle", "mld", "mei", "pe", "pd", "ata"):
+        assert f'id: "{zone}"' in zones
+    # centroavante / segundo atacante are ONE zone ("Atacante")
+    assert "Centroavante" not in zones and "Segundo atacante" not in zones
+    distribution = app_js[app_js.index("function playerPositionDistribution("):app_js.index("function breakdownBars(")]
+    assert "pitchBaseSvg(" in distribution and "position-heat-gradient" in distribution
+    assert "per90" in distribution and "horizontalBars(" not in distribution
+
+    assert "function actionHeatMap(" in app_js and "function playerActionPanel(" in app_js
+    assert "function playerPerformanceBreakdown(" in app_js
+    explorer_start = app_js.index("function playerExplorer(")
+    explorer = app_js[explorer_start:app_js.index("function drawRows()", explorer_start)]
+    assert "playerActionPanel(actionEvents, selected)" in explorer and "playerPerformanceBreakdown(selected)" in explorer
+    for selector in (".position-heatmap", ".action-heat-cell", ".heat-legend", ".player-breakdown", ".donut-chart-wrap"):
+        assert selector in styles
+
+
+def test_catalog_reports_the_statsbomb_logo_only_when_the_file_exists(tmp_path: Path) -> None:
+    """StatsBomb's licence (clause 1.4) asks for their official logo; the file comes from their Media Pack, so the
+    API only advertises it once it was dropped into webapp/static/."""
+    static_dir = tmp_path / "static"
+    static_dir.mkdir()
+    (static_dir / "index.html").write_text("<!doctype html><title>World Cup</title>", encoding="utf-8")
+    data_root = _data_root(tmp_path)
+
+    client = TestClient(create_app(data_root=data_root, static_dir=static_dir))
+    assert client.get("/api/editions").json()["assets"] == {"statsbomb_logo": None}
+
+    (static_dir / "statsbomb-logo.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+    client = TestClient(create_app(data_root=data_root, static_dir=static_dir))
+    assert client.get("/api/editions").json()["assets"] == {"statsbomb_logo": "/static/statsbomb-logo.svg"}
+
+    # a JPEG dropped in by hand is accepted too (the Media Pack ships rasters as well); SVG wins when both exist
+    (static_dir / "statsbomb-logo.svg").unlink()
+    (static_dir / "statsbomb-logo.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+    client = TestClient(create_app(data_root=data_root, static_dir=static_dir))
+    assert client.get("/api/editions").json()["assets"] == {"statsbomb_logo": "/static/statsbomb-logo.jpg"}
+
+
+def test_shipped_statsbomb_logo_is_cropped_to_the_mark() -> None:
+    """The footer shows the logo 22 px tall: a raster saved with the Media Pack's wide white margins would render as
+    a speck. If a logo file is shipped, its aspect ratio must be that of the wordmark (about 7:1), not of a canvas."""
+    from PIL import Image
+
+    static = Path(__file__).parents[1] / "webapp/static"
+    shipped = [path for ext in ("png", "jpg", "jpeg") if (path := static / f"statsbomb-logo.{ext}").is_file()]
+    for path in shipped:
+        with Image.open(path) as image:
+            assert image.width / image.height >= 5, f"{path.name} still has big margins: {image.size}"
+
+
+def test_pending_items_glossary_dense_chart_a11y_modal_drawer_and_minutes_are_wired() -> None:
+    """Pending items closed on 2026-12-01: glossary of abbreviations, accessibility of dense SVG charts, a real
+    modal drawer, the edition select hint and the StatsBomb logo slot."""
+    root = Path(__file__).parents[1] / "webapp/static"
+    app_js = (root / "app.js").read_text(encoding="utf-8")
+    styles = (root / "styles.css").read_text(encoding="utf-8")
+    index = (root / "index.html").read_text(encoding="utf-8")
+
+    # glossary: the terms the audit found undefined, an /about section, decorated labels and a footer link
+    glossary = app_js[app_js.index("const GLOSSARY = ["):app_js.index("function decorateGlossary(")]
+    for term in ("xG (gols esperados)", "xA (assistências esperadas)", "PPDA", "Contrapressão", "Influência", "xGA / xG cedido"):
+        assert term in glossary
+    assert 'id: "glossario"' in app_js or '"", "glossario")' in app_js
+    assert "glossarySection()" in app_js and "/about#glossario" in app_js
+    assert ".has-glossary" in styles
+
+    # dense charts leave the Tab order and get a text alternative; small ones get a role
+    chart_pass = app_js[app_js.index("function improveChartAccessibility("):app_js.index("let enhanceQueued")]
+    assert "DENSE_CHART_LIMIT" in chart_pass and '"tabindex", "-1"' in chart_pass
+    assert "chart-text-alternative" in chart_pass and 'setAttribute("role", "group")' in chart_pass
+    assert "new MutationObserver(enhanceViewSoon)" in app_js
+    assert 'event.key === "Escape"' in app_js[app_js.index("function chartTooltip("):app_js.index("function attachTabListKeyNav(")]
+
+    # the drawer is a modal for real: background inert, Tab trapped
+    assert "setBackgroundInert(true)" in app_js and "setBackgroundInert(false)" in app_js and "trapTabKey(" in app_js
+    # WCAG 3.2.2: the edition select says up front that choosing changes the page
+    assert 'id="edition-select-hint"' in index and "edition-select-hint" in index[index.index("<select"):index.index("</select>")]
+
+    # minutes read like a match sheet everywhere a shot/event time is printed
+    assert "function clockLabel(" in app_js
+    assert "formatValue(shot.minute)}'" not in app_js and "formatValue(item.minute)}'" not in app_js
+
+    # StatsBomb logo slot: shown only when the API reports the file
+    logo = app_js[app_js.index("function statsBombLogo("):app_js.index("function pageHead(")]
+    assert "state.assets?.statsbomb_logo" in logo
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-05: comparison-map hints, full-width ranking/creation grids, header cleanup,
+# bracket scores, "Finalizações e xG" page removed, StatsBomb derived rates.
+# ---------------------------------------------------------------------------
+
+
+def _static(name: str) -> str:
+    return (Path(__file__).parents[1] / "webapp/static" / name).read_text(encoding="utf-8")
+
+
+def test_scatter_charts_label_the_axis_extremes_per_metric() -> None:
+    app_js = _static("app.js")
+    # Dataviz re-audit 2026-12-05: the axis extremes moved out of the SVG (they collided with the tick labels) into an
+    # HTML legend under the chart; the three scatters share one geometry, one "nice" tick scale and one legend.
+    assert "function scatterAxisLegend(" in app_js and "function scatterAxisHints(" not in app_js
+    assert app_js.count("scatterAxisLegend(") == 3  # the definition + the team xG plot + the generic analysis plot
+    assert "function niceDomain(" in app_js and "function scatterGeometry(" in app_js
+    # each player mode and each team mode declares what "less"/"more" means on its axes
+    for mode in ("creation", "volume", "shot_efficiency", "duels", "per90"):
+        block = app_js[app_js.index(f"    {mode}: {{"):]
+        assert "hints:" in block[:900], mode
+    # where the good end is the LOW end (conceding less) the hint says so, instead of assuming "more is better"
+    assert 'better: "low"' in app_js
+    assert ".scatter-axis-legend .is-better" in _static("styles.css")
+    # phones: the chart draws in ~340 units (1 unit ~ 1 px) instead of a shrunken 720-wide viewBox
+    assert 'window.matchMedia("(max-width: 640px)").matches' in app_js
+    assert "svg.scatter-compact .chart-axis" in _static("styles.css")
+
+
+def test_comparison_note_only_shows_where_it_adds_information() -> None:
+    app_js, styles = _static("app.js"), _static("styles.css")
+    body = app_js[app_js.index("function playerComparisonMap("):app_js.index("function playerOverviewExperience(")]
+    assert "description.hidden = !active.description" in body
+    # redundant one-liners were dropped; the toolbar holds only the tabs now (no narrow right-hand column)
+    assert "Eficiência em disputas físicas" not in app_js
+    assert "[tabs]), description, host]" in body
+    assert "body .comparison-note[hidden]" in styles
+    # modes without the data their axis needs disappear instead of rendering an empty/misleading chart
+    assert "player.duels_lost) !== null" in body
+
+
+def test_rankings_and_creation_profile_fill_the_width() -> None:
+    app_js, styles = _static("app.js"), _static("styles.css")
+    players = app_js[app_js.index("function playerRankingExplorer("):app_js.index("function analysisChartPanel(")]
+    teams = app_js[app_js.index("function teamRankingExplorer("):app_js.index("const STAGE_FILTER_ORDER")]
+    for body in (players, teams):
+        assert 'aria-label": "Métrica do ranking"' not in body  # no single-metric select any more
+        assert "analysisRankingPanels(" in body and "available" in body
+    assert "player-ranking-single" not in app_js and "team-ranking-single" not in app_js
+    assert "body .analysis-ranking-explorer .analysis-ranking-grid {\n  grid-template-columns: repeat(3" in styles
+    assert 'creation-grid[data-count="3"]' in styles
+
+
+def test_header_has_no_competition_badge_or_coverage_line() -> None:
+    index, app_js, styles = _static("index.html"), _static("app.js"), _static("styles.css")
+    for token in ("competition-badge", "coverage-line", "coverage-text"):
+        assert token not in index and token not in app_js and token not in styles, token
+    assert 'aria-describedby="edition-select-hint"' in index
+    # the "Copa do Mundo Masculina/Feminina" label still tops every page
+    assert "competitionName(state.edition)" in app_js
+
+
+def test_home_bracket_shows_the_score_for_finished_matches() -> None:
+    app_js = _static("app.js")
+    body = app_js[app_js.index("function homeBracketMatch("):app_js.index("function homePulse(")]
+    assert 'hasScore && status === "Encerrado"' in body
+    assert "scoreText(match.home_score, match.away_score" in body
+    assert "penaltyScore" in body  # "Inglaterra nos pênaltis (4–3)"
+
+
+def test_shots_page_is_gone_from_the_menu_and_the_frontend(tmp_path: Path) -> None:
+    app_js = _static("app.js")
+    assert "function renderShots(" not in app_js and "shots: renderShots" not in app_js
+    assert "Finalizações e xG" not in app_js
+    catalog_src = (Path(__file__).parents[1] / "webapp/catalog.py").read_text(encoding="utf-8")
+    assert '"label": "Finalizações e xG"' not in catalog_src
+
+
+def test_statsbomb_player_rows_get_derived_rates() -> None:
+    from webapp.data_service import DataService
+
+    frame = pd.DataFrame([
+        {"player_name": "A", "minutes_played": "180", "goals": "2", "assists": "1", "xg": "1.5", "xa": "0.5",
+         "shots": "4", "key_passes": "3", "tackles": "2", "interceptions": "1", "clearances": "0", "saves": "0"},
+        {"player_name": "B", "minutes_played": "0", "goals": "0", "assists": "0", "xg": "0", "xa": "0",
+         "shots": "0", "key_passes": "0", "tackles": "0", "interceptions": "0", "clearances": "0", "saves": "0"},
+    ])
+    out = DataService._derive_player_rates(frame)
+    first, second = out.iloc[0], out.iloc[1]
+    assert first["shot_conversion"] == 50.0
+    assert first["xg_per_shot"] == 0.38
+    assert first["goals_minus_xg"] == 0.5
+    assert first["goals_per_90"] == 1.0 and first["xg_per_90"] == 0.75
+    assert first["goal_involvements_per_90"] == 1.5
+    assert first["defensive_actions"] == 3.0 and first["defensive_actions_per_90"] == 1.5
+    # no minutes / no shots -> undefined rate, never a division by zero or a fake 0
+    assert pd.isna(second["goals_per_90"]) and pd.isna(second["shot_conversion"])
+    # columns the source already has are never overwritten
+    kept = DataService._derive_player_rates(frame.assign(goals_per_90=99))
+    assert (kept["goals_per_90"] == 99).all()
+    assert DataService._derive_player_rates(pd.DataFrame()).empty
+
+
+def test_edition_notice_is_a_dismissible_hint_next_to_the_select() -> None:
+    index, app_js, styles = _static("index.html"), _static("app.js"), _static("styles.css")
+    notice = index[index.index('id="edition-notice"'):index.index("</div>", index.index('id="edition-notice"'))]
+    assert "Novas edições disponíveis!" in notice and "hidden" in index[index.index('id="edition-notice"') - 40:index.index('id="edition-notice"') + 40]
+    assert 'aria-label="Fechar o aviso de novas edições"' in notice
+    # sits inside the edition control, right after the select
+    assert index.index('id="edition-select"') < index.index('id="edition-notice"') < index.index('class="nav-layer"')
+    # dismissal is remembered per list of editions, so a newly added edition shows the hint again
+    assert "EDITION_NOTICE_STORAGE_KEY" in app_js and "editionNoticeSignature" in app_js
+    assert "state.editions.length < 2" in app_js
+    assert ".edition-notice[hidden] { display: none; }" in styles

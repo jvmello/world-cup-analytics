@@ -4,7 +4,9 @@ import pytest
 
 from webapp.player_analytics import (
     build_reference_distribution,
+    calculate_match_impact,
     calculate_player_radar,
+    impact_display_score,
     robust_score,
     weighted_dimension_score,
 )
@@ -142,3 +144,64 @@ def test_reference_distribution_groups_by_inferred_role_without_benchmark_cohort
     assert macroposition == "Meia ofensivo/Ponta"
     assert result["radar"], "radar should not be empty when the reference pool shares the inferred-role bucket"
     assert any(axis["axis"] == "Ataque" for axis in result["radar"])
+
+
+def test_match_impact_returns_zero_participation_for_unplayed_minutes() -> None:
+    result = calculate_match_impact({"minutes_played": 0, "goals": 3}, {})
+
+    assert result == {"score": 0.0, "category": "Participação", "reasons": []}
+
+
+def test_match_impact_scores_outfield_decisive_actions_without_rating() -> None:
+    result = calculate_match_impact(
+        {
+            "macroposition": "Centroavante",
+            "minutes_played": 90,
+            "goals": 2,
+            "assists": 1,
+            "xg": 1.4,
+        },
+        {"home_team": "A", "away_team": "B", "home_score": 2, "away_score": 1},
+    )
+
+    assert result["score"] > 0
+    assert result["category"] == "Decisivo"
+    assert "2 gols" in result["reasons"]
+    assert "rating" not in result
+
+
+def test_match_impact_goalkeeper_rewards_clean_sheet_over_raw_passes() -> None:
+    """Regression for the documented bug: a keeper must be judged on
+    saves/clean-sheet/goals conceded, not passes completed."""
+    clean_sheet_keeper = calculate_match_impact(
+        {
+            "macroposition": "Goleiro",
+            "minutes_played": 90,
+            "saves": 5,
+            "accurate_passes": 10,
+            "team_name": "A",
+        },
+        {"home_team": "A", "away_team": "B", "home_score": 0, "away_score": 0},
+    )
+    leaky_keeper_high_volume_passer = calculate_match_impact(
+        {
+            "macroposition": "Goleiro",
+            "minutes_played": 90,
+            "saves": 1,
+            "accurate_passes": 60,
+            "team_name": "A",
+        },
+        {"home_team": "A", "away_team": "B", "home_score": 1, "away_score": 3},
+    )
+
+    assert clean_sheet_keeper["score"] > leaky_keeper_high_volume_passer["score"]
+    assert "sem sofrer gol" in clean_sheet_keeper["reasons"]
+    assert any("gols sofridos" in reason for reason in leaky_keeper_high_volume_passer["reasons"])
+
+
+def test_impact_display_score_compresses_above_85_and_keeps_100_rare() -> None:
+    assert impact_display_score(None) is None
+    assert impact_display_score(40) == 40.0
+    assert impact_display_score(85) == 85.0
+    compressed = impact_display_score(200)
+    assert 85 < compressed < 100
